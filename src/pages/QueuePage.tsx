@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Avatar,
@@ -53,6 +53,7 @@ export function QueuePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const wasQueuedRef = useRef(false);
 
   const [ratingPreference, setRatingPreference] = useState("similar_rating");
   const [timeControl, setTimeControl] = useState("blitz_5_0");
@@ -78,9 +79,13 @@ export function QueuePage() {
         rating_preference: ratingPreference,
         time_control: normalizeTimeControlForRequest(timeControl) ?? timeControl,
       }),
+    onMutate: () => {
+      leaveMutation.reset();
+    },
     onSuccess: (payload) => {
       const queueSnapshot = extractQueueSnapshot(payload);
-      const gameFromJoin = extractGame(payload);
+      const payloadRecord = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+      const gameFromJoin = extractGame(payloadRecord?.game);
       const gameId = queueSnapshot.matchedGameId ?? gameFromJoin?.id ?? null;
 
       queryClient.invalidateQueries({ queryKey: ["queue"] });
@@ -95,6 +100,7 @@ export function QueuePage() {
   const leaveMutation = useMutation({
     mutationFn: () => apiClient.queueLeave(),
     onSuccess: () => {
+      wasQueuedRef.current = false;
       joinMutation.reset();
       queryClient.invalidateQueries({ queryKey: ["queue"] });
       queryClient.invalidateQueries({ queryKey: ["home"] });
@@ -102,9 +108,9 @@ export function QueuePage() {
   });
 
   const queueState = useMemo(() => {
-    const latest = leaveMutation.isSuccess ? queueStatusQuery.data : joinMutation.data ?? queueStatusQuery.data;
+    const latest = joinMutation.data ?? queueStatusQuery.data;
     return extractQueueSnapshot(latest);
-  }, [joinMutation.data, leaveMutation.isSuccess, queueStatusQuery.data]);
+  }, [joinMutation.data, queueStatusQuery.data]);
 
   const profile = useMemo(() => extractProfile(user), [user]);
   const myId = profile.id;
@@ -114,9 +120,22 @@ export function QueuePage() {
   const currentOpponent = currentGame ? getOpponent(currentGame, myId) : null;
 
   useEffect(() => {
+    if (!queueState.inQueue) return;
+    wasQueuedRef.current = true;
+  }, [queueState.inQueue]);
+
+  useEffect(() => {
     if (!queueState.matchedGameId) return;
+    wasQueuedRef.current = false;
     navigate(`/play/${encodeURIComponent(queueState.matchedGameId)}`);
   }, [navigate, queueState.matchedGameId]);
+
+  useEffect(() => {
+    if (queueState.inQueue || queueState.matchedGameId || !wasQueuedRef.current) return;
+    if (!isCurrentGameActive || !currentGame?.id) return;
+    wasQueuedRef.current = false;
+    navigate(`/play/${encodeURIComponent(currentGame.id)}`);
+  }, [currentGame?.id, isCurrentGameActive, navigate, queueState.inQueue, queueState.matchedGameId]);
 
   const isBusy = joinMutation.isPending || leaveMutation.isPending;
 
@@ -164,7 +183,7 @@ export function QueuePage() {
                   variant="contained"
                   size="large"
                   onClick={() => joinMutation.mutate()}
-                  disabled={isBusy || queueState.inQueue}
+                  disabled={isBusy || queueState.inQueue || isCurrentGameActive}
                   startIcon={<SearchRoundedIcon />}
                 >
                   {joinMutation.isPending ? "Joining Queue..." : "Join Queue"}
@@ -217,6 +236,12 @@ export function QueuePage() {
                 </Stack>
               </CardContent>
             </Card>
+
+            {isCurrentGameActive ? (
+              <Alert severity="info">
+                You already have an active game. Continue it before joining a new queue.
+              </Alert>
+            ) : null}
 
             {queueState.matchedGameId ? (
               <Alert

@@ -95,6 +95,15 @@ function asRecord(value: unknown): AnyRecord | null {
   return value as AnyRecord;
 }
 
+function hasAnyOwnKey(value: unknown, keys: readonly string[]): boolean {
+  const record = asRecord(value);
+  if (!record) return false;
+
+  return keys.some((key) => {
+    return Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null;
+  });
+}
+
 function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
@@ -388,11 +397,13 @@ export function extractGames(payload: unknown): GameSnapshot[] {
     return parsed;
   }
 
-  const topLevel = normalizeGame(unwrapped);
+  const topLevel = hasAnyOwnKey(unwrapped, ["id", "game_id", "gameId", "match_id", "matchId", "uuid"])
+    ? normalizeGame(unwrapped)
+    : null;
   if (topLevel) return [topLevel];
 
   const container = asRecord(unwrapped);
-  const nestedGame = normalizeGame(container?.game ?? container?.match);
+  const nestedGame = normalizeGame(container?.game ?? container?.match ?? container?.matched_game);
   if (nestedGame) return [nestedGame];
 
   return [];
