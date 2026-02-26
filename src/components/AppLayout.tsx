@@ -2,14 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AppBar,
   Avatar,
+  Badge,
   Box,
   Button,
+  Divider,
   Drawer,
   IconButton,
   List,
   ListItemButton,
   ListItemIcon,
   ListItemText,
+  Menu,
+  MenuItem,
   Stack,
   Toolbar,
   Tooltip,
@@ -19,16 +23,18 @@ import HomeRoundedIcon from "@mui/icons-material/HomeRounded";
 import FlagRoundedIcon from "@mui/icons-material/FlagRounded";
 import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
 import PersonRoundedIcon from "@mui/icons-material/PersonRounded";
+import PeopleRoundedIcon from "@mui/icons-material/PeopleRounded";
+import NotificationsRoundedIcon from "@mui/icons-material/NotificationsRounded";
 import DarkModeRoundedIcon from "@mui/icons-material/DarkModeRounded";
 import LightModeRoundedIcon from "@mui/icons-material/LightModeRounded";
 import MenuRoundedIcon from "@mui/icons-material/MenuRounded";
 import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
 import { Link as RouterLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
-import { extractGames, extractProfile, getUserLabel } from "../chess/normalize";
+import { extractGame, extractGames, extractNotifications, extractProfile, getUserLabel } from "../chess/normalize";
 import { useThemeMode } from "../theme";
 
 const drawerWidth = 280;
@@ -37,6 +43,7 @@ const navItems = [
   { label: "Home", to: "/home", icon: <HomeRoundedIcon /> },
   { label: "Queue", to: "/queue", icon: <FlagRoundedIcon /> },
   { label: "History", to: "/history", icon: <HistoryRoundedIcon /> },
+  { label: "Friends", to: "/friends", icon: <PeopleRoundedIcon /> },
   { label: "Profile", to: "/profile", icon: <PersonRoundedIcon /> },
 ] as const;
 
@@ -62,8 +69,10 @@ function safeDecodePathSegment(value: string) {
 
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [notificationsAnchor, setNotificationsAnchor] = useState<HTMLElement | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { mode, toggleMode } = useThemeMode();
   const { user, logout, isAuthenticated } = useAuth();
   const isLiveGameRoute = location.pathname.startsWith("/play/");
@@ -91,6 +100,66 @@ export function AppLayout() {
     const games = extractGames(activeGameQuery.data);
     return games.find((game) => game.status === "active") ?? null;
   }, [activeGameQuery.data]);
+
+  const notificationsQuery = useQuery({
+    queryKey: ["notifications", "menu"],
+    queryFn: () => apiClient.listNotifications({ limit: 20, offset: 0 }),
+    enabled: isAuthenticated,
+    refetchInterval: 6000,
+    staleTime: 2000,
+  });
+
+  const notificationsState = useMemo(
+    () => extractNotifications(notificationsQuery.data),
+    [notificationsQuery.data],
+  );
+
+  const invalidateSocialQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    queryClient.invalidateQueries({ queryKey: ["friends"] });
+  };
+
+  const markNotificationReadMutation = useMutation({
+    mutationFn: (id: string) => apiClient.markNotificationRead(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    },
+  });
+
+  const markAllNotificationsReadMutation = useMutation({
+    mutationFn: () => apiClient.markAllNotificationsRead(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    },
+  });
+
+  const acceptFriendRequestMutation = useMutation({
+    mutationFn: (id: string) => apiClient.acceptFriendRequest(id),
+    onSuccess: invalidateSocialQueries,
+  });
+
+  const declineFriendRequestMutation = useMutation({
+    mutationFn: (id: string) => apiClient.declineFriendRequest(id),
+    onSuccess: invalidateSocialQueries,
+  });
+
+  const acceptChallengeMutation = useMutation({
+    mutationFn: (id: string) => apiClient.acceptChallenge(id),
+    onSuccess: (payload) => {
+      invalidateSocialQueries();
+      const payloadRecord = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+      const game = extractGame(payloadRecord?.game);
+      if (game?.id) {
+        setNotificationsAnchor(null);
+        navigate(`/play/${encodeURIComponent(game.id)}`);
+      }
+    },
+  });
+
+  const declineChallengeMutation = useMutation({
+    mutationFn: (id: string) => apiClient.declineChallenge(id),
+    onSuccess: invalidateSocialQueries,
+  });
 
   useEffect(() => {
     if (!location.search.includes("pause_active_redirect=1")) return;
@@ -237,6 +306,22 @@ export function AppLayout() {
             </IconButton>
           </Tooltip>
 
+          <Tooltip title="Notifications">
+            <IconButton
+              color="inherit"
+              sx={{ ml: 1 }}
+              onClick={(event) => setNotificationsAnchor(event.currentTarget)}
+            >
+              <Badge
+                color="error"
+                badgeContent={notificationsState.unreadCount}
+                max={99}
+              >
+                <NotificationsRoundedIcon />
+              </Badge>
+            </IconButton>
+          </Tooltip>
+
           <Stack direction="row" spacing={1.2} alignItems="center" sx={{ ml: 1.5 }}>
             <Avatar
               src={profile.avatarUrl ?? undefined}
@@ -251,6 +336,159 @@ export function AppLayout() {
           </Stack>
         </Toolbar>
       </AppBar>
+
+      <Menu
+        anchorEl={notificationsAnchor}
+        open={Boolean(notificationsAnchor)}
+        onClose={() => setNotificationsAnchor(null)}
+        PaperProps={{ sx: { width: 420, maxWidth: "calc(100vw - 20px)" } }}
+      >
+        <Box sx={{ px: 1.5, py: 1 }}>
+          <Stack direction="row" justifyContent="space-between" alignItems="center">
+            <Typography fontWeight={700}>Notifications</Typography>
+            <Button
+              size="small"
+              disabled={notificationsState.unreadCount === 0 || markAllNotificationsReadMutation.isPending}
+              onClick={() => markAllNotificationsReadMutation.mutate()}
+            >
+              Mark all read
+            </Button>
+          </Stack>
+        </Box>
+        <Divider />
+        {notificationsState.items.length === 0 ? (
+          <MenuItem disabled>No notifications yet.</MenuItem>
+        ) : (
+          notificationsState.items.map((notification) => {
+            const isFriendRequest = notification.kind === "friend_request";
+            const isChallengeIncoming =
+              notification.kind === "challenge_received" ||
+              notification.kind === "rematch_received";
+            const isChallengeAccepted =
+              notification.kind === "challenge_accepted" ||
+              notification.kind === "rematch_accepted";
+            const isBusy =
+              markNotificationReadMutation.isPending ||
+              acceptFriendRequestMutation.isPending ||
+              declineFriendRequestMutation.isPending ||
+              acceptChallengeMutation.isPending ||
+              declineChallengeMutation.isPending;
+
+            return (
+              <Box
+                key={notification.id ?? `${notification.kind}-${notification.createdAt}`}
+                sx={{ px: 1.5, py: 1, borderBottom: "1px solid", borderColor: "divider" }}
+              >
+                <Stack spacing={0.6}>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <Avatar
+                      src={notification.actor?.avatarUrl ?? undefined}
+                      sx={{ width: 28, height: 28, bgcolor: "primary.main" }}
+                    >
+                      {(notification.actor?.displayName ?? notification.actor?.username ?? "N").slice(0, 1).toUpperCase()}
+                    </Avatar>
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      <Typography fontWeight={700} noWrap>
+                        {notification.title}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" noWrap>
+                        {notification.message}
+                      </Typography>
+                    </Box>
+                    {!notification.isRead && notification.id ? (
+                      <Button
+                        size="small"
+                        disabled={isBusy}
+                        onClick={() => markNotificationReadMutation.mutate(notification.id as string)}
+                      >
+                        Read
+                      </Button>
+                    ) : null}
+                  </Stack>
+
+                  {isFriendRequest && notification.friendRequestId ? (
+                    <Stack direction="row" spacing={1}>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        disabled={isBusy}
+                        onClick={() => {
+                          acceptFriendRequestMutation.mutate(notification.friendRequestId as string);
+                          if (notification.id) {
+                            markNotificationReadMutation.mutate(notification.id);
+                          }
+                        }}
+                      >
+                        Accept
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        disabled={isBusy}
+                        onClick={() => {
+                          declineFriendRequestMutation.mutate(notification.friendRequestId as string);
+                          if (notification.id) {
+                            markNotificationReadMutation.mutate(notification.id);
+                          }
+                        }}
+                      >
+                        Decline
+                      </Button>
+                    </Stack>
+                  ) : null}
+
+                  {isChallengeIncoming && notification.challengeId ? (
+                    <Stack direction="row" spacing={1}>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        disabled={isBusy}
+                        onClick={() => {
+                          acceptChallengeMutation.mutate(notification.challengeId as string);
+                          if (notification.id) {
+                            markNotificationReadMutation.mutate(notification.id);
+                          }
+                        }}
+                      >
+                        Accept
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        disabled={isBusy}
+                        onClick={() => {
+                          declineChallengeMutation.mutate(notification.challengeId as string);
+                          if (notification.id) {
+                            markNotificationReadMutation.mutate(notification.id);
+                          }
+                        }}
+                      >
+                        Decline
+                      </Button>
+                    </Stack>
+                  ) : null}
+
+                  {isChallengeAccepted && notification.gameId ? (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      onClick={() => {
+                        if (notification.id) {
+                          markNotificationReadMutation.mutate(notification.id);
+                        }
+                        setNotificationsAnchor(null);
+                        navigate(`/play/${encodeURIComponent(notification.gameId as string)}`);
+                      }}
+                    >
+                      Open Game
+                    </Button>
+                  ) : null}
+                </Stack>
+              </Box>
+            );
+          })
+        )}
+      </Menu>
 
       <Box component="nav" sx={{ width: { md: drawerWidth }, flexShrink: { md: 0 } }}>
         <Drawer

@@ -80,6 +80,70 @@ export interface ChatMessageSnapshot {
   mine: boolean;
 }
 
+export interface SocialUserSnapshot {
+  userId: string | null;
+  username: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+  rating: number | null;
+  isOnline: boolean;
+  lastSeenAt: string | null;
+}
+
+export interface FriendSnapshot {
+  friendshipId: string | null;
+  friend: SocialUserSnapshot;
+  connectedAt: string | null;
+}
+
+export interface FriendRequestSnapshot {
+  id: string | null;
+  status: string | null;
+  requester: SocialUserSnapshot;
+  receiver: SocialUserSnapshot;
+  createdAt: string | null;
+  respondedAt: string | null;
+}
+
+export interface ChallengeSnapshot {
+  id: string | null;
+  status: string | null;
+  timeControl: string | null;
+  isRated: boolean;
+  sourceGameId: string | null;
+  challenger: SocialUserSnapshot;
+  challengee: SocialUserSnapshot;
+  createdAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface NotificationSnapshot {
+  id: string | null;
+  kind: string | null;
+  title: string;
+  message: string;
+  actor: SocialUserSnapshot | null;
+  friendRequestId: string | null;
+  challengeId: string | null;
+  gameId: string | null;
+  isRead: boolean;
+  createdAt: string | null;
+}
+
+export interface SocialOverviewSnapshot {
+  friends: FriendSnapshot[];
+  incomingRequests: FriendRequestSnapshot[];
+  outgoingRequests: FriendRequestSnapshot[];
+  incomingChallenges: ChallengeSnapshot[];
+  outgoingChallenges: ChallengeSnapshot[];
+  unreadNotifications: number;
+}
+
+export interface NotificationsSnapshot {
+  items: NotificationSnapshot[];
+  unreadCount: number;
+}
+
 const COMMON_ARRAY_KEYS = [
   "items",
   "results",
@@ -118,6 +182,16 @@ function asString(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function asUUID(value: unknown): string | null {
+  const parsed = asString(value);
+  if (!parsed) return null;
+  const lowered = parsed.toLowerCase();
+  if (lowered === "00000000-0000-0000-0000-000000000000") {
+    return null;
+  }
+  return parsed;
 }
 
 function asNumber(value: unknown): number | null {
@@ -587,6 +661,101 @@ export function extractChatMessages(payload: unknown, myUserId: string | null): 
   });
 
   return deduped.map(({ _i, ...entry }) => entry);
+}
+
+function normalizeSocialUser(source: unknown): SocialUserSnapshot {
+  const id = asUUID(deepFind(source, ["user_id", "userId", "id"]));
+  return {
+    userId: id,
+    username: asString(deepFind(source, ["username"])),
+    displayName: asString(deepFind(source, ["display_name", "displayName", "name"])),
+    avatarUrl: asString(deepFind(source, ["avatar_url", "avatarUrl", "avatar"])),
+    rating: asNumber(deepFind(source, ["rating"])),
+    isOnline: asBoolean(deepFind(source, ["is_online", "isOnline"])) ?? false,
+    lastSeenAt: asString(deepFind(source, ["last_seen_at", "lastSeenAt"])),
+  };
+}
+
+function normalizeFriend(source: unknown): FriendSnapshot {
+  return {
+    friendshipId: asUUID(deepFind(source, ["friendship_id", "friendshipId", "id"])),
+    friend: normalizeSocialUser(deepFind(source, ["friend", "user"]) ?? source),
+    connectedAt: asString(deepFind(source, ["connected_at", "connectedAt", "created_at", "createdAt"])),
+  };
+}
+
+function normalizeFriendRequest(source: unknown): FriendRequestSnapshot {
+  return {
+    id: asUUID(deepFind(source, ["id", "request_id", "requestId"])),
+    status: asString(deepFind(source, ["status"])),
+    requester: normalizeSocialUser(deepFind(source, ["requester"]) ?? source),
+    receiver: normalizeSocialUser(deepFind(source, ["receiver"]) ?? source),
+    createdAt: asString(deepFind(source, ["created_at", "createdAt"])),
+    respondedAt: asString(deepFind(source, ["responded_at", "respondedAt"])),
+  };
+}
+
+function normalizeChallenge(source: unknown): ChallengeSnapshot {
+  return {
+    id: asUUID(deepFind(source, ["id", "challenge_id", "challengeId"])),
+    status: asString(deepFind(source, ["status"])),
+    timeControl: asString(deepFind(source, ["time_control", "timeControl"])),
+    isRated: asBoolean(deepFind(source, ["is_rated", "isRated"])) ?? true,
+    sourceGameId: asUUID(deepFind(source, ["source_game_id", "sourceGameId"])),
+    challenger: normalizeSocialUser(deepFind(source, ["challenger"]) ?? source),
+    challengee: normalizeSocialUser(deepFind(source, ["challengee"]) ?? source),
+    createdAt: asString(deepFind(source, ["created_at", "createdAt"])),
+    expiresAt: asString(deepFind(source, ["expires_at", "expiresAt"])),
+  };
+}
+
+function normalizeNotification(source: unknown): NotificationSnapshot {
+  const title = asString(deepFind(source, ["title"])) ?? "Notification";
+  const message = asString(deepFind(source, ["message"])) ?? "";
+
+  return {
+    id: asUUID(deepFind(source, ["id", "notification_id", "notificationId"])),
+    kind: asString(deepFind(source, ["kind", "type"])),
+    title,
+    message,
+    actor: asRecord(deepFind(source, ["actor"])) ? normalizeSocialUser(deepFind(source, ["actor"])) : null,
+    friendRequestId: asUUID(deepFind(source, ["friend_request_id", "friendRequestId"])),
+    challengeId: asUUID(deepFind(source, ["challenge_id", "challengeId"])),
+    gameId: asUUID(deepFind(source, ["game_id", "gameId"])),
+    isRead: asBoolean(deepFind(source, ["is_read", "isRead"])) ?? false,
+    createdAt: asString(deepFind(source, ["created_at", "createdAt"])),
+  };
+}
+
+export function extractSocialOverview(payload: unknown): SocialOverviewSnapshot {
+  const unwrapped = unwrapPayload(payload);
+  const container = asRecord(unwrapped) ?? {};
+
+  const friends = asArray(deepFind(container, ["friends"])).map((entry) => normalizeFriend(entry));
+  const incomingRequests = asArray(deepFind(container, ["incoming_requests", "incomingRequests"])).map((entry) => normalizeFriendRequest(entry));
+  const outgoingRequests = asArray(deepFind(container, ["outgoing_requests", "outgoingRequests"])).map((entry) => normalizeFriendRequest(entry));
+  const incomingChallenges = asArray(deepFind(container, ["incoming_challenges", "incomingChallenges"])).map((entry) => normalizeChallenge(entry));
+  const outgoingChallenges = asArray(deepFind(container, ["outgoing_challenges", "outgoingChallenges"])).map((entry) => normalizeChallenge(entry));
+
+  return {
+    friends,
+    incomingRequests,
+    outgoingRequests,
+    incomingChallenges,
+    outgoingChallenges,
+    unreadNotifications: asNumber(deepFind(container, ["unread_notifications", "unreadNotifications"])) ?? 0,
+  };
+}
+
+export function extractNotifications(payload: unknown): NotificationsSnapshot {
+  const unwrapped = unwrapPayload(payload);
+  const items = findArray(unwrapped, ["items", "notifications"]).map((entry) => normalizeNotification(entry));
+  const unreadCount = asNumber(deepFind(unwrapped, ["unread_count", "unreadCount"])) ?? 0;
+
+  return {
+    items,
+    unreadCount,
+  };
 }
 
 export function getUserLabel(user: Pick<UserSnapshot, "displayName" | "username" | "id">) {

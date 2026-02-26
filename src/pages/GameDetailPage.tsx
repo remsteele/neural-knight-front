@@ -242,6 +242,7 @@ export function GameDetailPage() {
   const lastSeenChatIdRef = useRef<string | null>(null);
   const [syncUnavailable, setSyncUnavailable] = useState(false);
   const [chatUnavailable, setChatUnavailable] = useState(false);
+  const [rematchSent, setRematchSent] = useState(false);
 
   const meQuery = useQuery({
     queryKey: ["play", "me"],
@@ -737,6 +738,19 @@ export function GameDetailPage() {
     },
   });
 
+  const rematchMutation = useMutation({
+    mutationFn: () =>
+      apiClient.requestRematch(gameId, {
+        time_control: game?.timeControl ?? undefined,
+        is_rated: game?.isRated,
+      }),
+    onSuccess: () => {
+      setRematchSent(true);
+      void queryClient.invalidateQueries({ queryKey: ["friends"] });
+      void queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    },
+  });
+
   const sendChatMutation = useMutation({
     mutationFn: (message: string) => apiClient.sendChat(gameId, { message }),
     onSuccess: () => {
@@ -844,7 +858,12 @@ export function GameDetailPage() {
   };
 
   const actionError =
-    moveMutation.error ?? resignMutation.error ?? drawMutation.error ?? abortMutation.error ?? null;
+    moveMutation.error ??
+    resignMutation.error ??
+    drawMutation.error ??
+    abortMutation.error ??
+    rematchMutation.error ??
+    null;
 
   if (!gameId) {
     return (
@@ -872,6 +891,11 @@ export function GameDetailPage() {
       {syncUnavailable ? (
         <Alert severity="info" sx={{ mb: 1 }}>
           Live sync endpoint is unavailable on this backend. Using state/moves polling fallback.
+        </Alert>
+      ) : null}
+      {rematchSent ? (
+        <Alert severity="success" sx={{ mb: 1 }}>
+          Rematch request sent. Your opponent will receive a challenge notification.
         </Alert>
       ) : null}
 
@@ -962,6 +986,15 @@ export function GameDetailPage() {
                     </Typography>
                   ) : null}
                   <Stack spacing={0.8}>
+                    <Button
+                      size="small"
+                      variant="contained"
+                      onClick={() => rematchMutation.mutate()}
+                      disabled={rematchMutation.isPending}
+                      startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
+                    >
+                      {rematchMutation.isPending ? "Sending..." : "Request Rematch"}
+                    </Button>
                     <Button
                       size="small"
                       variant="outlined"
@@ -1236,6 +1269,14 @@ export function GameDetailPage() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setGameOverDialogOpen(false)}>View Board</Button>
+          <Button
+            variant="contained"
+            onClick={() => rematchMutation.mutate()}
+            disabled={rematchMutation.isPending}
+            startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
+          >
+            {rematchMutation.isPending ? "Sending..." : "Request Rematch"}
+          </Button>
           <Button
             variant="outlined"
             onClick={() => navigate("/home")}

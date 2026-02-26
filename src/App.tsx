@@ -9,6 +9,7 @@ import { LoginPage } from "./pages/LoginPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { QueuePage } from "./pages/QueuePage";
 import { RegisterPage } from "./pages/RegisterPage";
+import { FriendsPage } from "./pages/FriendsPage";
 import { UsersPage } from "./pages/UsersPage";
 
 function LegacyGameRedirect() {
@@ -29,6 +30,7 @@ export default function App() {
           <Route path="/home" element={<DashboardPage />} />
           <Route path="/queue" element={<QueuePage />} />
           <Route path="/history" element={<GamesPage />} />
+          <Route path="/friends" element={<FriendsPage />} />
           <Route path="/profile" element={<UsersPage />} />
           <Route
             path="/play/:gameId"

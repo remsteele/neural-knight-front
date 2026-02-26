@@ -62,6 +62,24 @@ export interface JoinQueueRequest {
   time_control: string;
 }
 
+export interface SendFriendRequestPayload {
+  username: string;
+}
+
+export interface CreateChallengePayload {
+  opponent_id: string;
+  time_control?: string;
+  opening_name?: string;
+  initial_fen?: string;
+  is_rated?: boolean;
+  source_game_id?: string;
+}
+
+export interface CreateRematchPayload {
+  time_control?: string;
+  is_rated?: boolean;
+}
+
 export interface UpdateMyProfileRequest {
   display_name?: string;
   bio?: string;

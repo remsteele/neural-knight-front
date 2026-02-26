@@ -1,6 +1,8 @@
 import axios, { AxiosError, AxiosResponse } from "axios";
 import {
+  CreateChallengePayload,
   CreateGameRequest,
+  CreateRematchPayload,
   FinishGameRequest,
   JoinQueueRequest,
   ListGamesParams,
@@ -11,6 +13,7 @@ import {
   PostChatMessageRequest,
   RefreshTokenRequest,
   RegisterRequest,
+  SendFriendRequestPayload,
   SyncGameParams,
   UpdateMyProfileRequest,
 } from "./types";
@@ -317,6 +320,97 @@ export const apiClient = {
 
   async getUser(id: string) {
     const response = await api.get(`/api/v1/users/${encodeURIComponent(id)}`);
+    return unwrap(response);
+  },
+
+  async friendsOverview(params?: PaginationParams) {
+    const response = await api.get("/api/v1/friends/overview", {
+      params: cleanParams(params),
+    });
+    return unwrap(response);
+  },
+
+  async listFriends() {
+    const response = await api.get("/api/v1/friends");
+    return unwrap(response);
+  },
+
+  async listFriendRequests(params?: PaginationParams) {
+    const response = await api.get("/api/v1/friends/requests", {
+      params: cleanParams(params),
+    });
+    return unwrap(response);
+  },
+
+  async sendFriendRequest(payload: SendFriendRequestPayload) {
+    const response = await api.post("/api/v1/friends/requests", payload);
+    return unwrap(response);
+  },
+
+  async acceptFriendRequest(id: string) {
+    const response = await api.post(`/api/v1/friends/requests/${encodeURIComponent(id)}/accept`);
+    return unwrap(response);
+  },
+
+  async declineFriendRequest(id: string) {
+    const response = await api.post(`/api/v1/friends/requests/${encodeURIComponent(id)}/decline`);
+    return unwrap(response);
+  },
+
+  async removeFriend(id: string) {
+    const response = await api.delete(`/api/v1/friends/${encodeURIComponent(id)}`);
+    return unwrap(response);
+  },
+
+  async listChallenges(params?: PaginationParams) {
+    const response = await api.get("/api/v1/challenges", {
+      params: cleanParams(params),
+    });
+    return unwrap(response);
+  },
+
+  async createChallenge(payload: CreateChallengePayload) {
+    const response = await api.post("/api/v1/challenges", payload);
+    return unwrap(response);
+  },
+
+  async acceptChallenge(id: string) {
+    const response = await api.post(`/api/v1/challenges/${encodeURIComponent(id)}/accept`);
+    return unwrap(response);
+  },
+
+  async declineChallenge(id: string) {
+    const response = await api.post(`/api/v1/challenges/${encodeURIComponent(id)}/decline`);
+    return unwrap(response);
+  },
+
+  async cancelChallenge(id: string) {
+    const response = await api.post(`/api/v1/challenges/${encodeURIComponent(id)}/cancel`);
+    return unwrap(response);
+  },
+
+  async requestRematch(id: string, payload?: CreateRematchPayload) {
+    const response = await api.post(
+      `/api/v1/games/${encodeURIComponent(id)}/rematch`,
+      payload ?? {},
+    );
+    return unwrap(response);
+  },
+
+  async listNotifications(params?: PaginationParams) {
+    const response = await api.get("/api/v1/notifications", {
+      params: cleanParams(params),
+    });
+    return unwrap(response);
+  },
+
+  async markNotificationRead(id: string) {
+    const response = await api.post(`/api/v1/notifications/${encodeURIComponent(id)}/read`);
+    return unwrap(response);
+  },
+
+  async markAllNotificationsRead() {
+    const response = await api.post("/api/v1/notifications/read-all");
     return unwrap(response);
   },
 
