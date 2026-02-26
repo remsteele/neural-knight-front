@@ -1,4 +1,5 @@
-import { Button, Grid2 as Grid, Stack } from "@mui/material";
+import { Button, Stack } from "@mui/material";
+import Grid from "@mui/material/Grid2";
 import { useMutation } from "@tanstack/react-query";
 import FavoriteRoundedIcon from "@mui/icons-material/FavoriteRounded";
 import { apiClient } from "../api/client";

@@ -5,10 +5,10 @@ import {
   CardActionArea,
   CardContent,
   Chip,
-  Grid2 as Grid,
   Stack,
   Typography,
 } from "@mui/material";
+import Grid from "@mui/material/Grid2";
 import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import { Link as RouterLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";

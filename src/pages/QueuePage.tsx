@@ -2,10 +2,10 @@ import {
   Button,
   Card,
   CardContent,
-  Grid2 as Grid,
   Stack,
   TextField,
 } from "@mui/material";
+import Grid from "@mui/material/Grid2";
 import { FormEvent, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
