@@ -63,14 +63,18 @@ export function QueuePage() {
     queryFn: () => apiClient.queueStatus(),
     refetchInterval: (query) => {
       const state = extractQueueSnapshot(query.state.data);
-      return state.inQueue ? 2500 : 6000;
+      return state.inQueue ? 1200 : 4000;
     },
+    refetchIntervalInBackground: true,
+    staleTime: 0,
   });
 
   const currentGameQuery = useQuery({
     queryKey: ["queue", "current-game"],
     queryFn: () => apiClient.listGames({ status: "active", limit: 1, offset: 0 }),
-    refetchInterval: 7000,
+    refetchInterval: () => (wasQueuedRef.current ? 1200 : 7000),
+    refetchIntervalInBackground: true,
+    staleTime: 0,
   });
 
   const joinMutation = useMutation({
@@ -87,9 +91,14 @@ export function QueuePage() {
       const payloadRecord = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
       const gameFromJoin = extractGame(payloadRecord?.game);
       const gameId = queueSnapshot.matchedGameId ?? gameFromJoin?.id ?? null;
+      if (queueSnapshot.inQueue) {
+        wasQueuedRef.current = true;
+      }
 
       queryClient.invalidateQueries({ queryKey: ["queue"] });
       queryClient.invalidateQueries({ queryKey: ["home"] });
+      void queueStatusQuery.refetch();
+      void currentGameQuery.refetch();
 
       if (gameId) {
         navigate(`/play/${encodeURIComponent(gameId)}`);
@@ -108,7 +117,7 @@ export function QueuePage() {
   });
 
   const queueState = useMemo(() => {
-    const latest = joinMutation.data ?? queueStatusQuery.data;
+    const latest = queueStatusQuery.data ?? joinMutation.data;
     return extractQueueSnapshot(latest);
   }, [joinMutation.data, queueStatusQuery.data]);
 
@@ -131,11 +140,11 @@ export function QueuePage() {
   }, [navigate, queueState.matchedGameId]);
 
   useEffect(() => {
-    if (queueState.inQueue || queueState.matchedGameId || !wasQueuedRef.current) return;
+    if (queueState.matchedGameId || !wasQueuedRef.current) return;
     if (!isCurrentGameActive || !currentGame?.id) return;
     wasQueuedRef.current = false;
     navigate(`/play/${encodeURIComponent(currentGame.id)}`);
-  }, [currentGame?.id, isCurrentGameActive, navigate, queueState.inQueue, queueState.matchedGameId]);
+  }, [currentGame?.id, isCurrentGameActive, navigate, queueState.matchedGameId]);
 
   const isBusy = joinMutation.isPending || leaveMutation.isPending;
 
