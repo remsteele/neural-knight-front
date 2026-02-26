@@ -25,7 +25,7 @@ export function LoginPage() {
 
   const from =
     (location.state as { from?: { pathname?: string } } | undefined)?.from
-      ?.pathname ?? "/dashboard";
+      ?.pathname ?? "/home";
 
   const loginMutation = useMutation({
     mutationFn: login,
@@ -58,7 +58,7 @@ export function LoginPage() {
               <Box>
                 <Typography variant="h4">Neural Knight</Typography>
                 <Typography color="text.secondary">
-                  Log in to access gameplay, queue, chat, and profile controls.
+                  Sign in to queue for games, play live matches, and track your progress.
                 </Typography>
               </Box>
 

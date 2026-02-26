@@ -1,3 +1,4 @@
+import { useMemo, useState } from "react";
 import {
   AppBar,
   Avatar,
@@ -14,44 +15,53 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import DashboardRoundedIcon from "@mui/icons-material/DashboardRounded";
+import HomeRoundedIcon from "@mui/icons-material/HomeRounded";
+import FlagRoundedIcon from "@mui/icons-material/FlagRounded";
+import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
+import PersonRoundedIcon from "@mui/icons-material/PersonRounded";
 import SportsEsportsRoundedIcon from "@mui/icons-material/SportsEsportsRounded";
-import ForumRoundedIcon from "@mui/icons-material/ForumRounded";
-import GroupRoundedIcon from "@mui/icons-material/GroupRounded";
-import VerifiedUserRoundedIcon from "@mui/icons-material/VerifiedUserRounded";
-import FavoriteRoundedIcon from "@mui/icons-material/FavoriteRounded";
 import DarkModeRoundedIcon from "@mui/icons-material/DarkModeRounded";
 import LightModeRoundedIcon from "@mui/icons-material/LightModeRounded";
 import MenuRoundedIcon from "@mui/icons-material/MenuRounded";
 import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
-import { useMemo, useState } from "react";
 import { Link as RouterLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { useAuth } from "../auth/AuthContext";
 import { useThemeMode } from "../theme";
 
-const drawerWidth = 270;
+const drawerWidth = 280;
 
 const navItems = [
-  { label: "Dashboard", to: "/dashboard", icon: <DashboardRoundedIcon /> },
-  { label: "Games", to: "/games", icon: <SportsEsportsRoundedIcon /> },
-  { label: "Queue", to: "/queue", icon: <ForumRoundedIcon /> },
-  { label: "Users", to: "/users", icon: <GroupRoundedIcon /> },
-  { label: "Auth Session", to: "/auth-session", icon: <VerifiedUserRoundedIcon /> },
-  { label: "Health", to: "/health", icon: <FavoriteRoundedIcon /> },
-];
+  { label: "Home", to: "/home", icon: <HomeRoundedIcon /> },
+  { label: "Queue", to: "/queue", icon: <FlagRoundedIcon /> },
+  { label: "History", to: "/history", icon: <HistoryRoundedIcon /> },
+  { label: "Profile", to: "/profile", icon: <PersonRoundedIcon /> },
+] as const;
 
 function getDisplayName(user: unknown) {
   if (!user || typeof user !== "object") return "Player";
   const candidate = user as Record<string, unknown>;
   const name =
     candidate.display_name ??
+    candidate.displayName ??
     candidate.username ??
     candidate.name ??
     candidate.email ??
     "Player";
 
   return typeof name === "string" ? name : "Player";
+}
+
+function isSelected(pathname: string, navPath: string) {
+  if (navPath === "/home") {
+    return pathname === "/home" || pathname === "/";
+  }
+  return pathname === navPath || pathname.startsWith(`${navPath}/`);
+}
+
+function getHeaderTitle(pathname: string) {
+  if (pathname.startsWith("/play/")) return "Live Game";
+  return navItems.find((item) => isSelected(pathname, item.to))?.label ?? "Neural Knight";
 }
 
 export function AppLayout() {
@@ -73,18 +83,19 @@ export function AppLayout() {
       <Stack direction="row" spacing={1.5} alignItems="center" sx={{ px: 1, py: 1 }}>
         <Box
           component={motion.div}
-          animate={{ rotate: [0, -8, 8, 0] }}
-          transition={{ repeat: Infinity, duration: 6, ease: "easeInOut" }}
+          animate={{ rotate: [0, -6, 6, 0] }}
+          transition={{ repeat: Infinity, duration: 7, ease: "easeInOut" }}
           sx={{
-            width: 40,
-            height: 40,
+            width: 42,
+            height: 42,
             borderRadius: 2,
-            background: "linear-gradient(145deg, #7b52f4, #9d8fff)",
+            background: "linear-gradient(145deg, #5d3fd3, #8f6dff)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             fontWeight: 700,
             color: "white",
+            letterSpacing: 0.5,
           }}
         >
           NK
@@ -92,14 +103,14 @@ export function AppLayout() {
         <Box>
           <Typography fontWeight={700}>Neural Knight</Typography>
           <Typography variant="body2" color="text.secondary">
-            Chess Control Room
+            Chess Arena
           </Typography>
         </Box>
       </Stack>
 
       <List sx={{ mt: 2 }}>
         {navItems.map((item) => {
-          const selected = location.pathname === item.to || location.pathname.startsWith(`${item.to}/`);
+          const selected = isSelected(location.pathname, item.to);
           return (
             <ListItemButton
               key={item.to}
@@ -125,6 +136,19 @@ export function AppLayout() {
           );
         })}
       </List>
+
+      {location.pathname.startsWith("/play/") ? (
+        <Button
+          component={RouterLink}
+          to={location.pathname}
+          fullWidth
+          sx={{ mt: 2 }}
+          variant="contained"
+          startIcon={<SportsEsportsRoundedIcon />}
+        >
+          Return to Live Game
+        </Button>
+      ) : null}
     </Box>
   );
 
@@ -136,10 +160,10 @@ export function AppLayout() {
         backgroundColor: "background.default",
         backgroundImage:
           mode === "dark"
-            ? "linear-gradient(45deg, rgba(182,149,255,0.09) 25%, transparent 25%), linear-gradient(-45deg, rgba(123,82,244,0.09) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(182,149,255,0.09) 75%), linear-gradient(-45deg, transparent 75%, rgba(123,82,244,0.09) 75%), radial-gradient(circle at top right, rgba(172,137,255,0.24), transparent 45%)"
-            : "linear-gradient(45deg, rgba(124,77,255,0.1) 25%, transparent 25%), linear-gradient(-45deg, rgba(93,63,211,0.08) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(124,77,255,0.1) 75%), linear-gradient(-45deg, transparent 75%, rgba(93,63,211,0.08) 75%), radial-gradient(circle at top right, rgba(184,156,255,0.35), transparent 45%)",
-        backgroundSize: "42px 42px, 42px 42px, 42px 42px, 42px 42px, auto",
-        backgroundPosition: "0 0, 0 21px, 21px -21px, -21px 0px, 0 0",
+            ? "radial-gradient(circle at 15% 20%, rgba(155,113,255,0.22), transparent 35%), radial-gradient(circle at 85% 10%, rgba(101,66,182,0.3), transparent 35%), linear-gradient(145deg, rgba(210,180,255,0.06) 25%, transparent 25%), linear-gradient(-145deg, rgba(98,70,170,0.08) 25%, transparent 25%)"
+            : "radial-gradient(circle at 20% 15%, rgba(163,128,255,0.26), transparent 35%), radial-gradient(circle at 85% 12%, rgba(130,97,230,0.24), transparent 35%), linear-gradient(145deg, rgba(109,69,206,0.08) 25%, transparent 25%), linear-gradient(-145deg, rgba(166,130,247,0.12) 25%, transparent 25%)",
+        backgroundSize: "auto, auto, 42px 42px, 42px 42px",
+        backgroundPosition: "0 0, 0 0, 0 0, 0 21px",
       }}
     >
       <AppBar
@@ -164,7 +188,7 @@ export function AppLayout() {
           </IconButton>
 
           <Typography variant="h6" sx={{ flexGrow: 1 }}>
-            {navItems.find((item) => location.pathname.startsWith(item.to))?.label ?? "Neural Knight"}
+            {getHeaderTitle(location.pathname)}
           </Typography>
 
           <Tooltip title={mode === "dark" ? "Switch to light" : "Switch to dark"}>

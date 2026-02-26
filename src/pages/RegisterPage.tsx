@@ -27,7 +27,7 @@ export function RegisterPage() {
   const registerMutation = useMutation({
     mutationFn: register,
     onSuccess: () => {
-      navigate("/dashboard", { replace: true });
+      navigate("/home", { replace: true });
     },
   });
 
@@ -56,7 +56,7 @@ export function RegisterPage() {
               <Box>
                 <Typography variant="h4">Create account</Typography>
                 <Typography color="text.secondary">
-                  Register and start matchmaking in Neural Knight.
+                  Create your profile and jump straight into online chess.
                 </Typography>
               </Box>
 

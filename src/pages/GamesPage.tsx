@@ -1,205 +1,223 @@
+import { useMemo, useState } from "react";
 import {
   Button,
   Card,
   CardContent,
-  Checkbox,
-  FormControlLabel,
+  Chip,
+  MenuItem,
   Stack,
   TextField,
+  Typography,
 } from "@mui/material";
 import Grid from "@mui/material/Grid2";
-import { FormEvent, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import FlagRoundedIcon from "@mui/icons-material/FlagRounded";
+import { Link as RouterLink } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
+import { useAuth } from "../auth/AuthContext";
 import { AnimatedPage } from "../components/AnimatedPage";
-import { JsonPanel } from "../components/JsonPanel";
 import { PageHeader } from "../components/PageHeader";
-import { getErrorMessage } from "../utils/error";
+import {
+  extractGames,
+  extractProfile,
+  formatGameResultForViewer,
+  formatTimeControl,
+  getOpponent,
+  getUserLabel,
+} from "../chess/normalize";
+
+const statusOptions = [
+  { value: "all", label: "All Games" },
+  { value: "active", label: "Active" },
+  { value: "finished", label: "Finished" },
+  { value: "aborted", label: "Aborted" },
+];
+
+const resultOptions = [
+  { value: "all", label: "All Results" },
+  { value: "white_win", label: "White Win" },
+  { value: "black_win", label: "Black Win" },
+  { value: "draw", label: "Draw" },
+];
+
+function formatTimestamp(value: string | null) {
+  if (!value) return "Unknown date";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString();
+}
 
 export function GamesPage() {
-  const navigate = useNavigate();
+  const { user } = useAuth();
+  const [status, setStatus] = useState("all");
+  const [result, setResult] = useState("all");
+  const [limit, setLimit] = useState(20);
+  const [offset, setOffset] = useState(0);
 
-  const [status, setStatus] = useState("");
-  const [result, setResult] = useState("");
-  const [limit, setLimit] = useState("20");
-  const [offset, setOffset] = useState("0");
+  const profile = useMemo(() => extractProfile(user), [user]);
+  const myId = profile.id;
 
-  const [opponentId, setOpponentId] = useState("");
-  const [timeControl, setTimeControl] = useState("rapid-10|0");
-  const [initialFen, setInitialFen] = useState("");
-  const [openingName, setOpeningName] = useState("");
-  const [isRated, setIsRated] = useState(true);
-
-  const [gameId, setGameId] = useState("");
-
-  const listGamesMutation = useMutation({
-    mutationFn: () =>
+  const gamesQuery = useQuery({
+    queryKey: ["history", status, result, limit, offset],
+    queryFn: () =>
       apiClient.listGames({
-        status: status || undefined,
-        result: result || undefined,
-        limit: Number(limit),
-        offset: Number(offset),
+        status: status === "all" ? undefined : status,
+        result: result === "all" ? undefined : result,
+        limit,
+        offset,
       }),
+    placeholderData: (previous) => previous,
   });
 
-  const createGameMutation = useMutation({
-    mutationFn: () =>
-      apiClient.createGame({
-        opponent_id: opponentId,
-        time_control: timeControl,
-        initial_fen: initialFen || undefined,
-        opening_name: openingName || undefined,
-        is_rated: isRated,
-      }),
-  });
-
-  const handleListGames = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    listGamesMutation.mutate();
-  };
-
-  const handleCreateGame = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    createGameMutation.mutate();
-  };
-
-  const openGameDetail = () => {
-    if (!gameId.trim()) return;
-    navigate(`/games/${encodeURIComponent(gameId.trim())}`);
-  };
+  const games = useMemo(() => extractGames(gamesQuery.data), [gamesQuery.data]);
 
   return (
     <AnimatedPage>
       <PageHeader
-        title="Games"
-        description="List and create games, then drill into move/chat/action endpoints per game."
+        title="Game History"
+        description="Review completed matches and jump back into active games."
       />
 
       <Grid container spacing={2.5}>
         <Grid size={{ xs: 12, lg: 4 }}>
-          <Stack spacing={2.5}>
-            <Card>
-              <CardContent>
-                <Stack component="form" spacing={2} onSubmit={handleListGames}>
-                  <TextField
-                    label="Status"
-                    value={status}
-                    onChange={(event) => setStatus(event.target.value)}
-                    fullWidth
-                  />
-                  <TextField
-                    label="Result"
-                    value={result}
-                    onChange={(event) => setResult(event.target.value)}
-                    fullWidth
-                  />
-                  <TextField
-                    label="Limit"
-                    value={limit}
-                    onChange={(event) => setLimit(event.target.value)}
-                    type="number"
-                    fullWidth
-                  />
-                  <TextField
-                    label="Offset"
-                    value={offset}
-                    onChange={(event) => setOffset(event.target.value)}
-                    type="number"
-                    fullWidth
-                  />
-                  <Button type="submit" variant="contained" disabled={listGamesMutation.isPending}>
-                    {listGamesMutation.isPending ? "Loading..." : "GET /api/v1/games"}
-                  </Button>
-                </Stack>
-              </CardContent>
-            </Card>
+          <Card>
+            <CardContent>
+              <Stack spacing={2}>
+                <TextField
+                  select
+                  label="Status"
+                  value={status}
+                  onChange={(event) => {
+                    setStatus(event.target.value);
+                    setOffset(0);
+                  }}
+                  fullWidth
+                >
+                  {statusOptions.map((option) => (
+                    <MenuItem key={option.value} value={option.value}>
+                      {option.label}
+                    </MenuItem>
+                  ))}
+                </TextField>
 
-            <Card>
-              <CardContent>
-                <Stack component="form" spacing={2} onSubmit={handleCreateGame}>
-                  <TextField
-                    label="Opponent ID"
-                    value={opponentId}
-                    onChange={(event) => setOpponentId(event.target.value)}
-                    required
-                    fullWidth
-                  />
-                  <TextField
-                    label="Time control"
-                    value={timeControl}
-                    onChange={(event) => setTimeControl(event.target.value)}
-                    required
-                    fullWidth
-                  />
-                  <TextField
-                    label="Initial FEN"
-                    value={initialFen}
-                    onChange={(event) => setInitialFen(event.target.value)}
-                    fullWidth
-                  />
-                  <TextField
-                    label="Opening name"
-                    value={openingName}
-                    onChange={(event) => setOpeningName(event.target.value)}
-                    fullWidth
-                  />
-                  <FormControlLabel
-                    control={
-                      <Checkbox
-                        checked={isRated}
-                        onChange={(event) => setIsRated(event.target.checked)}
-                      />
+                <TextField
+                  select
+                  label="Result"
+                  value={result}
+                  onChange={(event) => {
+                    setResult(event.target.value);
+                    setOffset(0);
+                  }}
+                  fullWidth
+                >
+                  {resultOptions.map((option) => (
+                    <MenuItem key={option.value} value={option.value}>
+                      {option.label}
+                    </MenuItem>
+                  ))}
+                </TextField>
+
+                <TextField
+                  label="Games Per Page"
+                  type="number"
+                  value={limit}
+                  onChange={(event) => {
+                    const parsed = Number(event.target.value);
+                    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 100) {
+                      setLimit(parsed);
+                      setOffset(0);
                     }
-                    label="Rated game"
-                  />
-                  <Button type="submit" variant="contained" disabled={createGameMutation.isPending}>
-                    {createGameMutation.isPending
-                      ? "Creating..."
-                      : "POST /api/v1/games"}
-                  </Button>
-                </Stack>
-              </CardContent>
-            </Card>
+                  }}
+                  fullWidth
+                />
 
-            <Card>
-              <CardContent>
-                <Stack spacing={2}>
-                  <TextField
-                    label="Game ID"
-                    value={gameId}
-                    onChange={(event) => setGameId(event.target.value)}
-                    fullWidth
-                  />
-                  <Button variant="outlined" onClick={openGameDetail} disabled={!gameId.trim()}>
-                    Open Game Detail Workspace
+                <Stack direction="row" spacing={1}>
+                  <Button
+                    variant="outlined"
+                    disabled={offset === 0}
+                    onClick={() => setOffset((current) => Math.max(0, current - limit))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    onClick={() => setOffset((current) => current + limit)}
+                    disabled={games.length < limit}
+                  >
+                    Next
                   </Button>
                 </Stack>
-              </CardContent>
-            </Card>
-          </Stack>
+
+                <Button
+                  component={RouterLink}
+                  to="/queue"
+                  variant="contained"
+                  startIcon={<FlagRoundedIcon />}
+                >
+                  New Match
+                </Button>
+              </Stack>
+            </CardContent>
+          </Card>
         </Grid>
 
         <Grid size={{ xs: 12, lg: 8 }}>
-          <Stack spacing={2.5}>
-            <JsonPanel
-              title="List Games Result"
-              data={listGamesMutation.data}
-              error={
-                listGamesMutation.isError
-                  ? getErrorMessage(listGamesMutation.error)
-                  : null
-              }
-            />
-            <JsonPanel
-              title="Create Game Result"
-              data={createGameMutation.data}
-              error={
-                createGameMutation.isError
-                  ? getErrorMessage(createGameMutation.error)
-                  : null
-              }
-            />
+          <Stack spacing={2}>
+            {games.length === 0 ? (
+              <Card>
+                <CardContent>
+                  <Typography color="text.secondary">
+                    No games match this filter yet.
+                  </Typography>
+                </CardContent>
+              </Card>
+            ) : (
+              games.map((game) => {
+                const opponent = getOpponent(game, myId);
+                const resultLabel = formatGameResultForViewer(game, myId);
+                const isActive = game.status === "active";
+
+                return (
+                  <Card key={game.id}>
+                    <CardContent>
+                      <Stack spacing={1.3}>
+                        <Stack direction="row" justifyContent="space-between" alignItems="center">
+                          <Typography variant="h6">vs {getUserLabel(opponent)}</Typography>
+                          <Chip
+                            label={resultLabel}
+                            color={isActive ? "warning" : "default"}
+                            size="small"
+                          />
+                        </Stack>
+
+                        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                          <Chip label={formatTimeControl(game.timeControl)} size="small" />
+                          <Chip label={game.isRated ? "Rated" : "Casual"} size="small" />
+                          <Chip label={game.status} size="small" />
+                        </Stack>
+
+                        <Typography variant="body2" color="text.secondary">
+                          Updated: {formatTimestamp(game.updatedAt ?? game.createdAt)}
+                        </Typography>
+
+                        <Stack direction="row" spacing={1}>
+                          <Button
+                            component={RouterLink}
+                            to={`/play/${encodeURIComponent(game.id)}`}
+                            variant={isActive ? "contained" : "outlined"}
+                            size="small"
+                            startIcon={<PlayArrowRoundedIcon />}
+                          >
+                            {isActive ? "Continue Game" : "Review Board"}
+                          </Button>
+                        </Stack>
+                      </Stack>
+                    </CardContent>
+                  </Card>
+                );
+              })
+            )}
           </Stack>
         </Grid>
       </Grid>

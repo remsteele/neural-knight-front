@@ -1,11 +1,9 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AppLayout } from "./components/AppLayout";
 import { ProtectedRoute } from "./components/ProtectedRoute";
-import { AuthSessionPage } from "./pages/AuthSessionPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { GameDetailPage } from "./pages/GameDetailPage";
 import { GamesPage } from "./pages/GamesPage";
-import { HealthPage } from "./pages/HealthPage";
 import { LoginPage } from "./pages/LoginPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { QueuePage } from "./pages/QueuePage";
@@ -20,14 +18,19 @@ export default function App() {
 
       <Route element={<ProtectedRoute />}>
         <Route element={<AppLayout />}>
-          <Route path="/" element={<Navigate to="/dashboard" replace />} />
-          <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="/games" element={<GamesPage />} />
-          <Route path="/games/:gameId" element={<GameDetailPage />} />
+          <Route path="/" element={<Navigate to="/home" replace />} />
+          <Route path="/home" element={<DashboardPage />} />
           <Route path="/queue" element={<QueuePage />} />
-          <Route path="/users" element={<UsersPage />} />
-          <Route path="/auth-session" element={<AuthSessionPage />} />
-          <Route path="/health" element={<HealthPage />} />
+          <Route path="/history" element={<GamesPage />} />
+          <Route path="/profile" element={<UsersPage />} />
+          <Route path="/play/:gameId" element={<GameDetailPage />} />
+
+          <Route path="/dashboard" element={<Navigate to="/home" replace />} />
+          <Route path="/games" element={<Navigate to="/history" replace />} />
+          <Route path="/games/:gameId" element={<GameDetailPage />} />
+          <Route path="/users" element={<Navigate to="/profile" replace />} />
+          <Route path="/auth-session" element={<Navigate to="/profile" replace />} />
+          <Route path="/health" element={<Navigate to="/home" replace />} />
         </Route>
       </Route>
 

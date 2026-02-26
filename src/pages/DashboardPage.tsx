@@ -1,71 +1,86 @@
+import { useMemo } from "react";
 import {
+  Alert,
   Box,
   Button,
   Card,
-  CardActionArea,
   CardContent,
   Chip,
   Stack,
   Typography,
 } from "@mui/material";
 import Grid from "@mui/material/Grid2";
-import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
+import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
+import PersonRoundedIcon from "@mui/icons-material/PersonRounded";
+import FlagRoundedIcon from "@mui/icons-material/FlagRounded";
 import { Link as RouterLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { AnimatedPage } from "../components/AnimatedPage";
 import { PageHeader } from "../components/PageHeader";
+import {
+  extractGames,
+  extractProfile,
+  extractQueueSnapshot,
+  formatGameResultForViewer,
+  formatTimeControl,
+  getOpponent,
+  getUserLabel,
+} from "../chess/normalize";
 
-const quickLinks = [
-  {
-    title: "Game Operations",
-    description: "Create games, manage moves, finish/abort, and inspect chat.",
-    to: "/games",
-  },
-  {
-    title: "Queue Matchmaking",
-    description: "Join queue with preferences and monitor queue status.",
-    to: "/queue",
-  },
-  {
-    title: "User Management",
-    description: "Leaderboard, profile updates, and user lookups.",
-    to: "/users",
-  },
-  {
-    title: "Auth Session",
-    description: "Refresh tokens, verify identity, logout controls.",
-    to: "/auth-session",
-  },
-  {
-    title: "Health Check",
-    description: "Ping backend service health endpoint.",
-    to: "/health",
-  },
-];
+function metric(value: number | null | undefined) {
+  if (typeof value !== "number" || Number.isNaN(value)) return "--";
+  return Math.round(value).toString();
+}
 
 export function DashboardPage() {
-  const { user, fetchMe } = useAuth();
-
-  const healthQuery = useQuery({
-    queryKey: ["health", "dashboard"],
-    queryFn: () => apiClient.health(),
-  });
+  const { fetchMe } = useAuth();
 
   const meQuery = useQuery({
-    queryKey: ["auth", "me", "dashboard"],
+    queryKey: ["home", "me"],
     queryFn: fetchMe,
   });
+
+  const queueQuery = useQuery({
+    queryKey: ["home", "queue-status"],
+    queryFn: () => apiClient.queueStatus(),
+    refetchInterval: 6000,
+  });
+
+  const activeGamesQuery = useQuery({
+    queryKey: ["home", "games", "active"],
+    queryFn: () => apiClient.listGames({ status: "active", limit: 10, offset: 0 }),
+    refetchInterval: 5000,
+  });
+
+  const recentGamesQuery = useQuery({
+    queryKey: ["home", "games", "recent"],
+    queryFn: () => apiClient.listGames({ status: "finished", limit: 6, offset: 0 }),
+  });
+
+  const profile = useMemo(() => extractProfile(meQuery.data), [meQuery.data]);
+  const myId = profile.id;
+
+  const queueState = useMemo(() => extractQueueSnapshot(queueQuery.data), [queueQuery.data]);
+  const activeGames = useMemo(() => extractGames(activeGamesQuery.data), [activeGamesQuery.data]);
+  const recentGames = useMemo(() => extractGames(recentGamesQuery.data), [recentGamesQuery.data]);
+  const activeGame = activeGames[0] ?? null;
 
   return (
     <AnimatedPage>
       <PageHeader
-        title="Control Center"
-        description="Neural Knight frontend mapped to every endpoint in the Swagger docs."
+        title="Welcome Back"
+        description="Your current queue, active matches, and recent performance in one place."
         action={
-          <Button component={RouterLink} to="/games" variant="contained">
-            Open Gameplay
+          <Button
+            component={RouterLink}
+            to="/queue"
+            variant="contained"
+            startIcon={<FlagRoundedIcon />}
+          >
+            Find a Match
           </Button>
         }
       />
@@ -76,55 +91,43 @@ export function DashboardPage() {
             <CardContent>
               <Stack spacing={1}>
                 <Typography variant="subtitle2" color="text.secondary">
-                  Session
+                  Rating
                 </Typography>
-                <Typography variant="h5">
-                  {meQuery.isFetching ? "Syncing..." : "Authenticated"}
-                </Typography>
-                <Typography color="text.secondary" sx={{ minHeight: 24 }}>
-                  {typeof user === "object" && user ? "Profile loaded" : "No profile cached yet"}
-                </Typography>
-              </Stack>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid size={{ xs: 12, md: 4 }}>
-          <Card>
-            <CardContent>
-              <Stack spacing={1}>
-                <Typography variant="subtitle2" color="text.secondary">
-                  API Health
-                </Typography>
-                <Typography variant="h5">
-                  {healthQuery.isFetching
-                    ? "Checking..."
-                    : healthQuery.isError
-                      ? "Unreachable"
-                      : "Online"}
-                </Typography>
-                <Box>
-                  <Chip
-                    label={healthQuery.isError ? "Error" : "Operational"}
-                    color={healthQuery.isError ? "error" : "success"}
-                    size="small"
-                  />
-                </Box>
-              </Stack>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid size={{ xs: 12, md: 4 }}>
-          <Card>
-            <CardContent>
-              <Stack spacing={1}>
-                <Typography variant="subtitle2" color="text.secondary">
-                  Endpoint Coverage
-                </Typography>
-                <Typography variant="h5">22 operations</Typography>
+                <Typography variant="h4">{metric(profile.rating)}</Typography>
                 <Typography color="text.secondary">
-                  auth, games, chat, queue, users, health
+                  {getUserLabel(profile)}
+                </Typography>
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid size={{ xs: 12, md: 4 }}>
+          <Card>
+            <CardContent>
+              <Stack spacing={1}>
+                <Typography variant="subtitle2" color="text.secondary">
+                  Queue
+                </Typography>
+                <Typography variant="h5">{queueState.label}</Typography>
+                <Typography color="text.secondary">
+                  {queueState.timeControl ? formatTimeControl(queueState.timeControl) : "Not searching"}
+                </Typography>
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid size={{ xs: 12, md: 4 }}>
+          <Card>
+            <CardContent>
+              <Stack spacing={1}>
+                <Typography variant="subtitle2" color="text.secondary">
+                  Active Games
+                </Typography>
+                <Typography variant="h4">{activeGames.length}</Typography>
+                <Typography color="text.secondary">
+                  {activeGames.length > 0 ? "Jump back in now" : "No active boards"}
                 </Typography>
               </Stack>
             </CardContent>
@@ -132,22 +135,126 @@ export function DashboardPage() {
         </Grid>
       </Grid>
 
+      {queueState.matchedGameId ? (
+        <Alert
+          sx={{ mb: 2.5 }}
+          action={
+            <Button
+              component={RouterLink}
+              to={`/play/${encodeURIComponent(queueState.matchedGameId)}`}
+              color="inherit"
+              size="small"
+            >
+              Open Match
+            </Button>
+          }
+        >
+          Match found. Your game is ready.
+        </Alert>
+      ) : null}
+
       <Grid container spacing={2.5}>
-        {quickLinks.map((link) => (
-          <Grid key={link.to} size={{ xs: 12, md: 6, xl: 4 }}>
-            <Card>
-              <CardActionArea component={RouterLink} to={link.to}>
-                <CardContent>
-                  <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}>
-                    <Typography variant="h6">{link.title}</Typography>
-                    <ChevronRightRoundedIcon color="action" />
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card>
+            <CardContent>
+              <Stack spacing={2}>
+                <Stack direction="row" justifyContent="space-between" alignItems="center">
+                  <Typography variant="h6">Current Match</Typography>
+                  {activeGame ? (
+                    <Button
+                      component={RouterLink}
+                      to={`/play/${encodeURIComponent(activeGame.id)}`}
+                      size="small"
+                      variant="contained"
+                      startIcon={<PlayArrowRoundedIcon />}
+                    >
+                      Continue
+                    </Button>
+                  ) : null}
+                </Stack>
+                {activeGame ? (
+                  <Stack spacing={1}>
+                    <Typography>
+                      vs {getUserLabel(getOpponent(activeGame, myId))}
+                    </Typography>
+                    <Typography color="text.secondary">
+                      {formatTimeControl(activeGame.timeControl)}
+                    </Typography>
+                    <Chip
+                      label={activeGame.isRated ? "Rated" : "Casual"}
+                      size="small"
+                      color={activeGame.isRated ? "primary" : "default"}
+                      sx={{ alignSelf: "flex-start" }}
+                    />
                   </Stack>
-                  <Typography color="text.secondary">{link.description}</Typography>
-                </CardContent>
-              </CardActionArea>
-            </Card>
-          </Grid>
-        ))}
+                ) : (
+                  <Typography color="text.secondary">
+                    You do not have an active game. Join queue to start one.
+                  </Typography>
+                )}
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Card>
+            <CardContent>
+              <Stack spacing={1.5}>
+                <Typography variant="h6">Recent Results</Typography>
+                {recentGames.length === 0 ? (
+                  <Typography color="text.secondary">
+                    Your completed games will appear here.
+                  </Typography>
+                ) : (
+                  recentGames.slice(0, 4).map((game) => (
+                    <Stack
+                      key={game.id}
+                      direction="row"
+                      justifyContent="space-between"
+                      alignItems="center"
+                      sx={{
+                        p: 1.2,
+                        borderRadius: 2,
+                        border: "1px solid",
+                        borderColor: "divider",
+                      }}
+                    >
+                      <Box>
+                        <Typography variant="body2" fontWeight={600}>
+                          vs {getUserLabel(getOpponent(game, myId))}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {formatTimeControl(game.timeControl)}
+                        </Typography>
+                      </Box>
+                      <Chip label={formatGameResultForViewer(game, myId)} size="small" />
+                    </Stack>
+                  ))
+                )}
+
+                <Stack direction="row" spacing={1}>
+                  <Button
+                    component={RouterLink}
+                    to="/history"
+                    size="small"
+                    startIcon={<HistoryRoundedIcon />}
+                  >
+                    Full History
+                  </Button>
+                  <Button
+                    component={RouterLink}
+                    to="/profile"
+                    size="small"
+                    startIcon={<PersonRoundedIcon />}
+                  >
+                    Edit Profile
+                  </Button>
+                </Stack>
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
       </Grid>
     </AnimatedPage>
   );

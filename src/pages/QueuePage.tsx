@@ -1,22 +1,69 @@
+import { useEffect, useMemo, useState } from "react";
 import {
+  Alert,
+  Box,
   Button,
   Card,
   CardContent,
+  Chip,
+  CircularProgress,
+  MenuItem,
   Stack,
   TextField,
+  Typography,
 } from "@mui/material";
 import Grid from "@mui/material/Grid2";
-import { FormEvent, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
+import ExitToAppRoundedIcon from "@mui/icons-material/ExitToAppRounded";
+import { Link as RouterLink, useNavigate } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import { AnimatedPage } from "../components/AnimatedPage";
-import { JsonPanel } from "../components/JsonPanel";
 import { PageHeader } from "../components/PageHeader";
+import {
+  extractGame,
+  extractGames,
+  extractQueueSnapshot,
+  formatTimeControl,
+} from "../chess/normalize";
 import { getErrorMessage } from "../utils/error";
 
+const ratingOptions = [
+  { value: "similar_rating", label: "Similar Rating" },
+  { value: "doesnt_matter", label: "Doesn't Matter" },
+  { value: "no_rating", label: "Ignore Rating" },
+];
+
+const timeControlOptions = [
+  { value: "bullet-1|0", label: "Bullet 1+0" },
+  { value: "blitz-3|2", label: "Blitz 3+2" },
+  { value: "blitz-5|0", label: "Blitz 5+0" },
+  { value: "rapid-10|0", label: "Rapid 10+0" },
+  { value: "rapid-15|10", label: "Rapid 15+10" },
+];
+
 export function QueuePage() {
-  const [ratingPreference, setRatingPreference] = useState("balanced");
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+
+  const [ratingPreference, setRatingPreference] = useState("similar_rating");
   const [timeControl, setTimeControl] = useState("blitz-5|0");
+
+  const queueStatusQuery = useQuery({
+    queryKey: ["queue", "status"],
+    queryFn: () => apiClient.queueStatus(),
+    refetchInterval: (query) => {
+      const state = extractQueueSnapshot(query.state.data);
+      return state.inQueue ? 2500 : 6000;
+    },
+  });
+
+  const activeGamesQuery = useQuery({
+    queryKey: ["queue", "active-games"],
+    queryFn: () => apiClient.listGames({ status: "active", limit: 6, offset: 0 }),
+    refetchInterval: 7000,
+  });
 
   const joinMutation = useMutation({
     mutationFn: () =>
@@ -24,91 +71,200 @@ export function QueuePage() {
         rating_preference: ratingPreference,
         time_control: timeControl,
       }),
+    onSuccess: (payload) => {
+      const queueSnapshot = extractQueueSnapshot(payload);
+      const gameFromJoin = extractGame(payload);
+      const gameId = queueSnapshot.matchedGameId ?? gameFromJoin?.id ?? null;
+
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+
+      if (gameId) {
+        navigate(`/play/${encodeURIComponent(gameId)}`);
+      }
+    },
   });
 
   const leaveMutation = useMutation({
     mutationFn: () => apiClient.queueLeave(),
+    onSuccess: () => {
+      joinMutation.reset();
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
   });
 
-  const statusMutation = useMutation({
-    mutationFn: () => apiClient.queueStatus(),
-  });
+  const queueState = useMemo(() => {
+    const latest = leaveMutation.isSuccess ? queueStatusQuery.data : joinMutation.data ?? queueStatusQuery.data;
+    return extractQueueSnapshot(latest);
+  }, [joinMutation.data, leaveMutation.isSuccess, queueStatusQuery.data]);
 
-  const handleJoin = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    joinMutation.mutate();
-  };
+  const activeGames = useMemo(() => extractGames(activeGamesQuery.data), [activeGamesQuery.data]);
+  const activeGame = activeGames[0] ?? null;
+
+  useEffect(() => {
+    if (!queueState.matchedGameId) return;
+    navigate(`/play/${encodeURIComponent(queueState.matchedGameId)}`);
+  }, [navigate, queueState.matchedGameId]);
+
+  const isBusy = joinMutation.isPending || leaveMutation.isPending;
 
   return (
     <AnimatedPage>
       <PageHeader
-        title="Queue"
-        description="Matchmaking queue controls from the queue API."
+        title="Match Queue"
+        description="Pick your preferences and get paired automatically. No API controls exposed."
       />
 
       <Grid container spacing={2.5}>
-        <Grid size={{ xs: 12, lg: 4 }}>
+        <Grid size={{ xs: 12, lg: 5 }}>
           <Card>
             <CardContent>
-              <Stack component="form" spacing={2} onSubmit={handleJoin}>
+              <Stack spacing={2.2}>
                 <TextField
-                  label="Rating preference"
+                  select
+                  label="Rating Preference"
                   value={ratingPreference}
                   onChange={(event) => setRatingPreference(event.target.value)}
-                  required
                   fullWidth
-                />
+                >
+                  {ratingOptions.map((option) => (
+                    <MenuItem key={option.value} value={option.value}>
+                      {option.label}
+                    </MenuItem>
+                  ))}
+                </TextField>
+
                 <TextField
-                  label="Time control"
+                  select
+                  label="Time Control"
                   value={timeControl}
                   onChange={(event) => setTimeControl(event.target.value)}
-                  required
                   fullWidth
-                />
-                <Button type="submit" variant="contained" disabled={joinMutation.isPending}>
-                  {joinMutation.isPending ? "Joining..." : "POST /api/v1/queue/join"}
-                </Button>
-                <Button
-                  variant="outlined"
-                  onClick={() => statusMutation.mutate()}
-                  disabled={statusMutation.isPending}
                 >
-                  {statusMutation.isPending
-                    ? "Checking..."
-                    : "GET /api/v1/queue/status"}
+                  {timeControlOptions.map((option) => (
+                    <MenuItem key={option.value} value={option.value}>
+                      {option.label}
+                    </MenuItem>
+                  ))}
+                </TextField>
+
+                <Button
+                  variant="contained"
+                  size="large"
+                  onClick={() => joinMutation.mutate()}
+                  disabled={isBusy || queueState.inQueue}
+                  startIcon={<SearchRoundedIcon />}
+                >
+                  {joinMutation.isPending ? "Joining Queue..." : "Join Queue"}
                 </Button>
+
                 <Button
                   variant="outlined"
                   color="warning"
                   onClick={() => leaveMutation.mutate()}
-                  disabled={leaveMutation.isPending}
+                  disabled={isBusy || !queueState.inQueue}
+                  startIcon={<ExitToAppRoundedIcon />}
                 >
-                  {leaveMutation.isPending
-                    ? "Leaving..."
-                    : "POST /api/v1/queue/leave"}
+                  {leaveMutation.isPending ? "Leaving..." : "Leave Queue"}
                 </Button>
+
+                {joinMutation.isError ? (
+                  <Alert severity="error">{getErrorMessage(joinMutation.error)}</Alert>
+                ) : null}
+                {leaveMutation.isError ? (
+                  <Alert severity="error">{getErrorMessage(leaveMutation.error)}</Alert>
+                ) : null}
               </Stack>
             </CardContent>
           </Card>
         </Grid>
 
-        <Grid size={{ xs: 12, lg: 8 }}>
+        <Grid size={{ xs: 12, lg: 7 }}>
           <Stack spacing={2.5}>
-            <JsonPanel
-              title="Join Queue Result"
-              data={joinMutation.data}
-              error={joinMutation.isError ? getErrorMessage(joinMutation.error) : null}
-            />
-            <JsonPanel
-              title="Queue Status Result"
-              data={statusMutation.data}
-              error={statusMutation.isError ? getErrorMessage(statusMutation.error) : null}
-            />
-            <JsonPanel
-              title="Leave Queue Result"
-              data={leaveMutation.data}
-              error={leaveMutation.isError ? getErrorMessage(leaveMutation.error) : null}
-            />
+            <Card>
+              <CardContent>
+                <Stack spacing={1.5}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="center">
+                    <Typography variant="h6">Queue Status</Typography>
+                    <Chip
+                      label={queueState.label}
+                      color={queueState.inQueue ? "secondary" : "default"}
+                      icon={queueState.inQueue ? <CircularProgress size={16} /> : undefined}
+                    />
+                  </Stack>
+                  <Typography color="text.secondary">
+                    {queueState.inQueue
+                      ? `Searching in ${formatTimeControl(queueState.timeControl)}`
+                      : "You are currently not searching for a game."}
+                  </Typography>
+                  {queueState.joinedAt ? (
+                    <Typography variant="caption" color="text.secondary">
+                      Joined at {new Date(queueState.joinedAt).toLocaleTimeString()}
+                    </Typography>
+                  ) : null}
+                </Stack>
+              </CardContent>
+            </Card>
+
+            {queueState.matchedGameId ? (
+              <Alert
+                severity="success"
+                action={
+                  <Button
+                    component={RouterLink}
+                    to={`/play/${encodeURIComponent(queueState.matchedGameId)}`}
+                    size="small"
+                    color="inherit"
+                    startIcon={<PlayArrowRoundedIcon />}
+                  >
+                    Open Game
+                  </Button>
+                }
+              >
+                Match found. Enter your board now.
+              </Alert>
+            ) : null}
+
+            <Card>
+              <CardContent>
+                <Stack spacing={1.5}>
+                  <Typography variant="h6">Resume Active Game</Typography>
+                  {activeGame ? (
+                    <Box
+                      sx={{
+                        p: 1.5,
+                        border: "1px solid",
+                        borderColor: "divider",
+                        borderRadius: 2,
+                      }}
+                    >
+                      <Stack direction="row" justifyContent="space-between" alignItems="center">
+                        <Box>
+                          <Typography fontWeight={600}>Game {activeGame.id.slice(0, 8)}</Typography>
+                          <Typography variant="body2" color="text.secondary">
+                            {formatTimeControl(activeGame.timeControl)}
+                          </Typography>
+                        </Box>
+                        <Button
+                          component={RouterLink}
+                          to={`/play/${encodeURIComponent(activeGame.id)}`}
+                          variant="contained"
+                          size="small"
+                          startIcon={<PlayArrowRoundedIcon />}
+                        >
+                          Continue
+                        </Button>
+                      </Stack>
+                    </Box>
+                  ) : (
+                    <Typography color="text.secondary">
+                      No active game yet. Join queue to start one.
+                    </Typography>
+                  )}
+                </Stack>
+              </CardContent>
+            </Card>
           </Stack>
         </Grid>
       </Grid>
