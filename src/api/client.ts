@@ -34,9 +34,10 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-function cleanParams<T extends Record<string, unknown>>(params?: T) {
+function cleanParams(params?: object) {
   if (!params) return undefined;
-  const entries = Object.entries(params).filter(([, value]) => {
+  const entries = Object.entries(params as Record<string, unknown>).filter(
+    ([, value]) => {
     return value !== undefined && value !== null && value !== "";
   });
   return Object.fromEntries(entries);
