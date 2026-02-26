@@ -24,6 +24,22 @@ Set API base URL (optional):
 VITE_API_BASE_URL=http://localhost:8080
 ```
 
+## Run With Docker Compose
+
+```bash
+docker compose up --build
+```
+
+- Frontend URL: `http://localhost:5173`
+- Backend URL baked into build: `http://localhost:8080`
+
+If your backend URL changes, rebuild with:
+
+```bash
+docker compose build --build-arg VITE_API_BASE_URL=http://your-host:8080
+docker compose up
+```
+
 ## Implemented Pages
 
 - `/login`:

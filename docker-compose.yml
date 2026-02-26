@@ -1,0 +1,10 @@
+services:
+  neural-knight-front:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: http://localhost:8080
+    ports:
+      - "5173:80"
+    restart: unless-stopped
