@@ -75,6 +75,7 @@ export interface ChatMessageSnapshot {
   message: string;
   senderId: string | null;
   senderName: string;
+  senderAvatarUrl: string | null;
   createdAt: string | null;
   mine: boolean;
 }
@@ -233,9 +234,25 @@ function pickRating(value: unknown): number | null {
 function normalizeUser(source: unknown): UserSnapshot {
   return {
     id: asString(deepFind(source, ["id", "user_id", "userId", "account_id", "uuid"])),
-    username: asString(deepFind(source, ["username", "handle", "login"])),
-    displayName: asString(deepFind(source, ["display_name", "displayName", "name"])),
-    avatarUrl: asString(deepFind(source, ["avatar_url", "avatarUrl", "avatar"])),
+    username: asString(deepFind(source, ["username", "user_name", "userName", "handle", "login"])),
+    displayName: asString(deepFind(source, ["display_name", "displayName", "full_name", "fullName", "name"])),
+    avatarUrl: asString(
+      deepFind(source, [
+        "avatar_url",
+        "avatarUrl",
+        "avatar",
+        "profile_picture",
+        "profilePicture",
+        "profile_image",
+        "profileImage",
+        "image_url",
+        "imageUrl",
+        "photo_url",
+        "photoUrl",
+        "photo",
+        "picture",
+      ]),
+    ),
     countryCode: asString(deepFind(source, ["country_code", "countryCode", "country"])),
     bio: asString(deepFind(source, ["bio", "about"])),
     rating: pickRating(source),
@@ -507,7 +524,7 @@ export function extractProfile(payload: unknown): UserSnapshot {
 export function extractChatMessages(payload: unknown, myUserId: string | null): ChatMessageSnapshot[] {
   const entries = findArray(payload, ["messages", "chat", "comments"]);
 
-  return entries
+  const parsed = entries
     .map((entry, index) => {
       const message = asString(deepFind(entry, ["message", "text", "body", "content"]));
       if (!message) return null;
@@ -527,11 +544,38 @@ export function extractChatMessages(payload: unknown, myUserId: string | null): 
         message,
         senderId,
         senderName,
+        senderAvatarUrl: sender.avatarUrl,
         createdAt: asString(deepFind(entry, ["created_at", "createdAt", "timestamp"])),
         mine: Boolean(myUserId && senderId && myUserId === senderId),
       };
     })
     .filter((entry): entry is ChatMessageSnapshot => entry !== null);
+
+  const seen = new Set<string>();
+  const deduped: Array<ChatMessageSnapshot & { _i: number }> = [];
+  for (let index = 0; index < parsed.length; index += 1) {
+    const entry = parsed[index];
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    deduped.push({ ...entry, _i: index });
+  }
+
+  deduped.sort((a, b) => {
+    const aTime = a.createdAt ? Date.parse(a.createdAt) : Number.NaN;
+    const bTime = b.createdAt ? Date.parse(b.createdAt) : Number.NaN;
+    const aValid = Number.isFinite(aTime);
+    const bValid = Number.isFinite(bTime);
+
+    if (aValid && bValid && aTime !== bTime) {
+      return aTime - bTime;
+    }
+    if (aValid !== bValid) {
+      return aValid ? -1 : 1;
+    }
+    return a._i - b._i;
+  });
+
+  return deduped.map(({ _i, ...entry }) => entry);
 }
 
 export function getUserLabel(user: Pick<UserSnapshot, "displayName" | "username" | "id">) {

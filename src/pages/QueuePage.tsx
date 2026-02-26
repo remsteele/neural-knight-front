@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
+  Avatar,
   Box,
   Button,
   Card,
@@ -19,13 +20,17 @@ import ExitToAppRoundedIcon from "@mui/icons-material/ExitToAppRounded";
 import { Link as RouterLink, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
+import { useAuth } from "../auth/AuthContext";
 import { AnimatedPage } from "../components/AnimatedPage";
 import { PageHeader } from "../components/PageHeader";
 import {
   extractGame,
   extractGames,
+  extractProfile,
   extractQueueSnapshot,
   formatTimeControl,
+  getOpponent,
+  getUserLabel,
   normalizeTimeControlForRequest,
 } from "../chess/normalize";
 import { getErrorMessage } from "../utils/error";
@@ -47,6 +52,7 @@ const timeControlOptions = [
 export function QueuePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
 
   const [ratingPreference, setRatingPreference] = useState("similar_rating");
   const [timeControl, setTimeControl] = useState("blitz_5_0");
@@ -100,9 +106,12 @@ export function QueuePage() {
     return extractQueueSnapshot(latest);
   }, [joinMutation.data, leaveMutation.isSuccess, queueStatusQuery.data]);
 
+  const profile = useMemo(() => extractProfile(user), [user]);
+  const myId = profile.id;
   const currentGames = useMemo(() => extractGames(currentGameQuery.data), [currentGameQuery.data]);
   const currentGame = currentGames[0] ?? null;
   const isCurrentGameActive = currentGame?.status === "active";
+  const currentOpponent = currentGame ? getOpponent(currentGame, myId) : null;
 
   useEffect(() => {
     if (!queueState.matchedGameId) return;
@@ -243,7 +252,21 @@ export function QueuePage() {
                     >
                       <Stack direction="row" justifyContent="space-between" alignItems="center">
                         <Box>
-                          <Typography fontWeight={600}>Game {currentGame.id.slice(0, 8)}</Typography>
+                          {currentOpponent ? (
+                            <Stack direction="row" spacing={1} alignItems="center" mb={0.2}>
+                              <Avatar
+                                src={currentOpponent.avatarUrl ?? undefined}
+                                sx={{ width: 28, height: 28, bgcolor: "primary.main" }}
+                              >
+                                {getUserLabel(currentOpponent).slice(0, 1).toUpperCase()}
+                              </Avatar>
+                              <Typography fontWeight={600}>
+                                vs {getUserLabel(currentOpponent)}
+                              </Typography>
+                            </Stack>
+                          ) : (
+                            <Typography fontWeight={600}>Game {currentGame.id.slice(0, 8)}</Typography>
+                          )}
                           <Typography variant="body2" color="text.secondary">
                             {formatTimeControl(currentGame.timeControl)}
                           </Typography>

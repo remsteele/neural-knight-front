@@ -24,6 +24,8 @@ const api = axios.create({
 
 let accessToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+let refreshHandler: (() => Promise<string | null>) | null = null;
+let refreshInFlight: Promise<string | null> | null = null;
 
 export function setApiAccessToken(token: string | null) {
   accessToken = token;
@@ -31,6 +33,10 @@ export function setApiAccessToken(token: string | null) {
 
 export function setApiUnauthorizedHandler(handler: (() => void) | null) {
   unauthorizedHandler = handler;
+}
+
+export function setApiRefreshHandler(handler: (() => Promise<string | null>) | null) {
+  refreshHandler = handler;
 }
 
 api.interceptors.request.use((config) => {
@@ -42,14 +48,50 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (axios.isAxiosError(error) && error.response?.status === 401) {
-      const hadAuthHeader =
-        Boolean(error.config?.headers?.Authorization) || Boolean(accessToken);
-      if (hadAuthHeader) {
-        unauthorizedHandler?.();
-      }
+  async (error) => {
+    if (!axios.isAxiosError(error) || error.response?.status !== 401) {
+      return Promise.reject(error);
     }
+
+    const original = error.config as (typeof error.config & { _retry?: boolean }) | undefined;
+    const requestUrl = String(original?.url ?? "");
+    const isRefreshRequest = requestUrl.includes("/api/v1/auth/refresh");
+    const hadAuthHeader =
+      Boolean(original?.headers?.Authorization) || Boolean(accessToken);
+
+    if (!hadAuthHeader) {
+      return Promise.reject(error);
+    }
+
+    if (isRefreshRequest || original?._retry || !refreshHandler) {
+      unauthorizedHandler?.();
+      return Promise.reject(error);
+    }
+
+    try {
+      if (!refreshInFlight) {
+        refreshInFlight = refreshHandler().finally(() => {
+          refreshInFlight = null;
+        });
+      }
+      const nextToken = await refreshInFlight;
+      if (!nextToken) {
+        unauthorizedHandler?.();
+        return Promise.reject(error);
+      }
+
+      if (original) {
+        original._retry = true;
+        original.headers = original.headers ?? {};
+        original.headers.Authorization = `Bearer ${nextToken}`;
+        return api.request(original);
+      }
+    } catch {
+      unauthorizedHandler?.();
+      return Promise.reject(error);
+    }
+
+    unauthorizedHandler?.();
     return Promise.reject(error);
   },
 );
@@ -128,6 +170,14 @@ export function getApiErrorCode(error: unknown): string | null {
 
   const payload = (error as AxiosError<unknown>).response?.data;
   return getErrorCode(payload);
+}
+
+export function getApiErrorStatus(error: unknown): number | null {
+  if (!axios.isAxiosError(error)) {
+    return null;
+  }
+  const status = (error as AxiosError<unknown>).response?.status;
+  return typeof status === "number" ? status : null;
 }
 
 export const apiClient = {

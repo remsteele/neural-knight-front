@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   CardContent,
+  IconButton,
   MenuItem,
   Stack,
   TextField,
@@ -13,6 +14,8 @@ import {
 import Grid from "@mui/material/Grid2";
 import SaveRoundedIcon from "@mui/icons-material/SaveRounded";
 import FlagRoundedIcon from "@mui/icons-material/FlagRounded";
+import ChevronLeftRoundedIcon from "@mui/icons-material/ChevronLeftRounded";
+import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
@@ -32,6 +35,8 @@ const countries = [
   { value: "FR", label: "France" },
 ];
 
+const LEADERBOARD_PAGE_SIZE = 20;
+
 export function UsersPage() {
   const { fetchMe } = useAuth();
   const queryClient = useQueryClient();
@@ -40,7 +45,6 @@ export function UsersPage() {
   const [bio, setBio] = useState("");
   const [countryCode, setCountryCode] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
-  const [leaderLimit, setLeaderLimit] = useState(20);
   const [leaderOffset, setLeaderOffset] = useState(0);
 
   const meQuery = useQuery({
@@ -49,10 +53,10 @@ export function UsersPage() {
   });
 
   const leaderboardQuery = useQuery({
-    queryKey: ["profile", "leaderboard", leaderLimit, leaderOffset],
+    queryKey: ["profile", "leaderboard", LEADERBOARD_PAGE_SIZE, leaderOffset],
     queryFn: () =>
       apiClient.leaderboard({
-        limit: leaderLimit,
+        limit: LEADERBOARD_PAGE_SIZE,
         offset: leaderOffset,
       }),
     placeholderData: (previous) => previous,
@@ -180,37 +184,6 @@ export function UsersPage() {
             <CardContent>
               <Stack spacing={1.5}>
                 <Typography variant="h6">Leaderboard</Typography>
-                <Stack direction="row" spacing={1}>
-                  <TextField
-                    label="Limit"
-                    value={leaderLimit}
-                    type="number"
-                    onChange={(event) => {
-                      const parsed = Number(event.target.value);
-                      if (Number.isFinite(parsed) && parsed > 0 && parsed <= 100) {
-                        setLeaderLimit(parsed);
-                        setLeaderOffset(0);
-                      }
-                    }}
-                    sx={{ maxWidth: 140 }}
-                  />
-                  <Button
-                    variant="outlined"
-                    disabled={leaderOffset === 0}
-                    onClick={() =>
-                      setLeaderOffset((current) => Math.max(0, current - leaderLimit))
-                    }
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    variant="outlined"
-                    disabled={leaderboard.length < leaderLimit}
-                    onClick={() => setLeaderOffset((current) => current + leaderLimit)}
-                  >
-                    Next
-                  </Button>
-                </Stack>
 
                 {leaderboard.length === 0 ? (
                   <Typography color="text.secondary">
@@ -251,6 +224,28 @@ export function UsersPage() {
                     </Stack>
                   ))
                 )}
+                <Stack direction="row" justifyContent="center" spacing={1}>
+                  <IconButton
+                    aria-label="Previous leaderboard page"
+                    disabled={leaderOffset === 0}
+                    onClick={() =>
+                      setLeaderOffset((current) =>
+                        Math.max(0, current - LEADERBOARD_PAGE_SIZE),
+                      )
+                    }
+                  >
+                    <ChevronLeftRoundedIcon />
+                  </IconButton>
+                  <IconButton
+                    aria-label="Next leaderboard page"
+                    disabled={leaderboard.length < LEADERBOARD_PAGE_SIZE}
+                    onClick={() =>
+                      setLeaderOffset((current) => current + LEADERBOARD_PAGE_SIZE)
+                    }
+                  >
+                    <ChevronRightRoundedIcon />
+                  </IconButton>
+                </Stack>
               </Stack>
             </CardContent>
           </Card>

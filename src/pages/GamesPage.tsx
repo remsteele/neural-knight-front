@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
 import {
+  Avatar,
   Button,
   Card,
   CardContent,
   Chip,
+  IconButton,
   MenuItem,
   Stack,
   TextField,
@@ -12,6 +14,8 @@ import {
 import Grid from "@mui/material/Grid2";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import FlagRoundedIcon from "@mui/icons-material/FlagRounded";
+import ChevronLeftRoundedIcon from "@mui/icons-material/ChevronLeftRounded";
+import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import { Link as RouterLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
@@ -41,6 +45,8 @@ const resultOptions = [
   { value: "draw", label: "Draw" },
 ];
 
+const HISTORY_PAGE_SIZE = 20;
+
 function formatTimestamp(value: string | null) {
   if (!value) return "Unknown date";
   const date = new Date(value);
@@ -52,19 +58,18 @@ export function GamesPage() {
   const { user } = useAuth();
   const [status, setStatus] = useState("all");
   const [result, setResult] = useState("all");
-  const [limit, setLimit] = useState(20);
   const [offset, setOffset] = useState(0);
 
   const profile = useMemo(() => extractProfile(user), [user]);
   const myId = profile.id;
 
   const gamesQuery = useQuery({
-    queryKey: ["history", status, result, limit, offset],
+    queryKey: ["history", status, result, HISTORY_PAGE_SIZE, offset],
     queryFn: () =>
       apiClient.listGames({
         status: status === "all" ? undefined : status,
         result: result === "all" ? undefined : result,
-        limit,
+        limit: HISTORY_PAGE_SIZE,
         offset,
       }),
     placeholderData: (previous) => previous,
@@ -118,37 +123,6 @@ export function GamesPage() {
                   ))}
                 </TextField>
 
-                <TextField
-                  label="Games Per Page"
-                  type="number"
-                  value={limit}
-                  onChange={(event) => {
-                    const parsed = Number(event.target.value);
-                    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 100) {
-                      setLimit(parsed);
-                      setOffset(0);
-                    }
-                  }}
-                  fullWidth
-                />
-
-                <Stack direction="row" spacing={1}>
-                  <Button
-                    variant="outlined"
-                    disabled={offset === 0}
-                    onClick={() => setOffset((current) => Math.max(0, current - limit))}
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    variant="outlined"
-                    onClick={() => setOffset((current) => current + limit)}
-                    disabled={games.length < limit}
-                  >
-                    Next
-                  </Button>
-                </Stack>
-
                 <Button
                   component={RouterLink}
                   to="/queue"
@@ -183,7 +157,14 @@ export function GamesPage() {
                     <CardContent>
                       <Stack spacing={1.3}>
                         <Stack direction="row" justifyContent="space-between" alignItems="center">
-                          <Typography variant="h6">vs {getUserLabel(opponent)}</Typography>
+                          <Stack direction="row" spacing={1} alignItems="center" minWidth={0}>
+                            <Avatar src={opponent.avatarUrl ?? undefined} sx={{ width: 30, height: 30, bgcolor: "primary.main" }}>
+                              {getUserLabel(opponent).slice(0, 1).toUpperCase()}
+                            </Avatar>
+                            <Typography variant="h6" noWrap>
+                              vs {getUserLabel(opponent)}
+                            </Typography>
+                          </Stack>
                           <Chip
                             label={resultLabel}
                             color={isActive ? "warning" : "default"}
@@ -218,6 +199,24 @@ export function GamesPage() {
                 );
               })
             )}
+            <Stack direction="row" justifyContent="center" spacing={1}>
+              <IconButton
+                aria-label="Previous page"
+                disabled={offset === 0}
+                onClick={() =>
+                  setOffset((current) => Math.max(0, current - HISTORY_PAGE_SIZE))
+                }
+              >
+                <ChevronLeftRoundedIcon />
+              </IconButton>
+              <IconButton
+                aria-label="Next page"
+                onClick={() => setOffset((current) => current + HISTORY_PAGE_SIZE)}
+                disabled={games.length < HISTORY_PAGE_SIZE}
+              >
+                <ChevronRightRoundedIcon />
+              </IconButton>
+            </Stack>
           </Stack>
         </Grid>
       </Grid>

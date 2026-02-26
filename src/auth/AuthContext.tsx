@@ -10,6 +10,7 @@ import {
 import {
   apiClient,
   setApiAccessToken,
+  setApiRefreshHandler,
   setApiUnauthorizedHandler,
 } from "../api/client";
 import { LoginRequest, RegisterRequest } from "../api/types";
@@ -66,7 +67,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     clearUser();
   }, []);
 
-  const applyAuthPayload = (payload: unknown) => {
+  const applyAuthPayload = useCallback((payload: unknown) => {
     const parsed = extractAuthBundle(payload);
     const nextAccess = parsed.accessToken ?? accessToken;
     const nextRefresh = parsed.refreshToken ?? refreshToken;
@@ -77,16 +78,31 @@ export function AuthProvider({ children }: PropsWithChildren) {
       setUser(parsed.user);
       saveUser(parsed.user);
     }
-  };
+  }, [accessToken, refreshToken]);
 
   useEffect(() => {
     setApiUnauthorizedHandler(() => {
       clearSession();
     });
+    setApiRefreshHandler(async () => {
+      try {
+        const tokens = loadTokens();
+        if (!tokens.refreshToken) {
+          return null;
+        }
+        const response = await apiClient.refresh({ refresh_token: tokens.refreshToken });
+        applyAuthPayload(response);
+        const latest = loadTokens();
+        return latest.accessToken;
+      } catch {
+        return null;
+      }
+    });
     return () => {
       setApiUnauthorizedHandler(null);
+      setApiRefreshHandler(null);
     };
-  }, [clearSession]);
+  }, [applyAuthPayload, clearSession]);
 
   useEffect(() => {
     const handler = (event: StorageEvent) => {

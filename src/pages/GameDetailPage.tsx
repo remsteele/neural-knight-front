@@ -23,18 +23,15 @@ import {
   Typography,
 } from "@mui/material";
 import Grid from "@mui/material/Grid2";
-import SyncRoundedIcon from "@mui/icons-material/SyncRounded";
 import CompareArrowsRoundedIcon from "@mui/icons-material/CompareArrowsRounded";
 import FlagRoundedIcon from "@mui/icons-material/FlagRounded";
 import HandshakeRoundedIcon from "@mui/icons-material/HandshakeRounded";
 import SendRoundedIcon from "@mui/icons-material/SendRounded";
-import ReplayRoundedIcon from "@mui/icons-material/ReplayRounded";
 import SportsEsportsRoundedIcon from "@mui/icons-material/SportsEsportsRounded";
-import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Chess, Square } from "chess.js";
 import { useNavigate, useParams } from "react-router-dom";
-import { apiClient, getApiErrorCode } from "../api/client";
+import { apiClient, getApiErrorCode, getApiErrorStatus } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { BoardSquare, START_FEN } from "../chess/board";
 import { GameSyncSnapshot, LiveStateSnapshot, mergeMoves, parseGameSync, parseLiveState } from "../chess/live";
@@ -47,7 +44,6 @@ import {
   formatTimeControl,
   getPlayerSide,
   getUserLabel,
-  normalizeTimeControlForRequest,
   normalizeMove,
 } from "../chess/normalize";
 import { ChessBoard } from "../components/ChessBoard";
@@ -242,6 +238,10 @@ export function GameDetailPage() {
   const [gameOverDialogOpen, setGameOverDialogOpen] = useState(false);
   const shownOutcomeRef = useRef<string | null>(null);
   const syncPlyRef = useRef(0);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastSeenChatIdRef = useRef<string | null>(null);
+  const [syncUnavailable, setSyncUnavailable] = useState(false);
+  const [chatUnavailable, setChatUnavailable] = useState(false);
 
   const meQuery = useQuery({
     queryKey: ["play", "me"],
@@ -257,7 +257,7 @@ export function GameDetailPage() {
       if (isTerminalStatus(parsed?.game?.status)) {
         return false;
       }
-      return 30_000;
+      return syncUnavailable ? 2500 : 30_000;
     },
   });
 
@@ -271,13 +271,22 @@ export function GameDetailPage() {
     queryKey: ["play", "moves", gameId],
     queryFn: () => apiClient.listMoves(gameId),
     enabled: Boolean(gameId),
+    refetchInterval: syncUnavailable ? 2500 : false,
   });
 
   const chatQuery = useQuery({
     queryKey: ["play", "chat", gameId],
     queryFn: () => apiClient.listChat(gameId, { limit: 100, offset: 0 }),
-    enabled: Boolean(gameId),
-    refetchInterval: 12000,
+    enabled: Boolean(gameId) && !chatUnavailable,
+    refetchInterval: 4000,
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: true,
+    staleTime: 0,
+    retry: (failureCount, error) => {
+      const status = getApiErrorStatus(error);
+      if (status === 404) return false;
+      return failureCount < 2;
+    },
   });
 
   const profile = useMemo(() => extractProfile(meQuery.data ?? user), [meQuery.data, user]);
@@ -335,7 +344,7 @@ export function GameDetailPage() {
     syncPlyRef.current = Math.max(syncPlyRef.current, baseMoves[baseMoves.length - 1].ply);
   }, [movesQuery.data]);
 
-  const shouldPollSync = Boolean(gameId) && !isTerminalStatus(game?.status);
+  const shouldPollSync = Boolean(gameId) && !isTerminalStatus(game?.status) && !syncUnavailable;
 
   useEffect(() => {
     if (!gameId || !shouldPollSync) return;
@@ -376,8 +385,13 @@ export function GameDetailPage() {
           }
 
           await new Promise((resolve) => setTimeout(resolve, 200));
-        } catch {
+        } catch (error) {
           if (cancelled) return;
+          const status = getApiErrorStatus(error);
+          if (status === 404) {
+            setSyncUnavailable(true);
+            return;
+          }
           await new Promise((resolve) => setTimeout(resolve, 1200));
         }
       }
@@ -388,6 +402,13 @@ export function GameDetailPage() {
       cancelled = true;
     };
   }, [gameId, queryClient, shouldPollSync]);
+
+  useEffect(() => {
+    const status = getApiErrorStatus(chatQuery.error);
+    if (status === 404) {
+      setChatUnavailable(true);
+    }
+  }, [chatQuery.error]);
 
   useEffect(() => {
     const interval = window.setInterval(() => setClockTick(Date.now()), 100);
@@ -663,17 +684,20 @@ export function GameDetailPage() {
     return Math.floor((end - start) / 1000);
   }, [gameEndedAt, gameStartedAt]);
 
-  const opponentId = useMemo(() => {
-    if (!game || !profile.id) return null;
-    if (game.white.id === profile.id) return game.black.id;
-    if (game.black.id === profile.id) return game.white.id;
-    return game.black.id ?? game.white.id;
-  }, [game, profile.id]);
-
   const chatMessages = useMemo(
     () => extractChatMessages(chatQuery.data, profile.id),
     [chatQuery.data, profile.id],
   );
+
+  useEffect(() => {
+    if (chatMessages.length === 0) return;
+    const latestId = chatMessages[chatMessages.length - 1]?.id ?? null;
+    if (!latestId || latestId === lastSeenChatIdRef.current) return;
+    lastSeenChatIdRef.current = latestId;
+    const container = chatScrollRef.current;
+    if (!container) return;
+    container.scrollTop = container.scrollHeight;
+  }, [chatMessages]);
 
   const moveMutation = useMutation({
     mutationFn: (move: string) => apiClient.makeMove(gameId, { move }),
@@ -713,32 +737,16 @@ export function GameDetailPage() {
     },
   });
 
-  const rematchMutation = useMutation({
-    mutationFn: async () => {
-      if (!game || !opponentId) {
-        throw new Error("Rematch is not available for this game.");
-      }
-      const payload = await apiClient.createGame({
-        opponent_id: opponentId,
-        time_control: normalizeTimeControlForRequest(game.timeControl) ?? "blitz_5_0",
-        is_rated: game.isRated,
-      });
-      return extractGame(payload);
-    },
-    onSuccess: (nextGame) => {
-      if (nextGame?.id) {
-        navigate(`/play/${encodeURIComponent(nextGame.id)}`);
-      } else {
-        navigate("/queue");
-      }
-    },
-  });
-
   const sendChatMutation = useMutation({
     mutationFn: (message: string) => apiClient.sendChat(gameId, { message }),
     onSuccess: () => {
       setChatMessage("");
       void chatQuery.refetch();
+    },
+    onError: (error) => {
+      if (getApiErrorStatus(error) === 404) {
+        setChatUnavailable(true);
+      }
     },
   });
 
@@ -831,7 +839,7 @@ export function GameDetailPage() {
   const handleSendChat = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const text = chatMessage.trim();
-    if (!text) return;
+    if (!text || chatUnavailable) return;
     sendChatMutation.mutate(text);
   };
 
@@ -861,6 +869,11 @@ export function GameDetailPage() {
           {getErrorMessage(stateQuery.error ?? gameQuery.error)}
         </Alert>
       ) : null}
+      {syncUnavailable ? (
+        <Alert severity="info" sx={{ mb: 1 }}>
+          Live sync endpoint is unavailable on this backend. Using state/moves polling fallback.
+        </Alert>
+      ) : null}
 
       <GridLayout container spacing={1.1} sx={{ height: "100%", flexWrap: "nowrap" }}>
         <GridLayout
@@ -876,9 +889,9 @@ export function GameDetailPage() {
         >
           <Stack spacing={1}>
             <Card sx={{ borderRadius: 1.5, p: 1.2 }}>
-              <Stack spacing={1.1}>
+              <Stack spacing={1}>
                 <Typography variant="subtitle2" fontWeight={700}>
-                  Game
+                  Match Controls
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   {timeControlFromGame(game?.timeControl ?? null, game?.incrementMs ?? null)}
@@ -888,14 +901,6 @@ export function GameDetailPage() {
                   {game ? <Chip size="small" label={game.status} /> : null}
                   {game ? <Chip size="small" label={formatGameResultForViewer(game, profile.id)} /> : null}
                 </Stack>
-              </Stack>
-            </Card>
-
-            <Card sx={{ borderRadius: 1.5, p: 1.2 }}>
-              <Stack spacing={1}>
-                <Typography variant="subtitle2" fontWeight={700}>
-                  Actions
-                </Typography>
                 <Button
                   size="small"
                   variant="outlined"
@@ -908,7 +913,7 @@ export function GameDetailPage() {
                   size="small"
                   variant="outlined"
                   onClick={() => abortMutation.mutate()}
-                  disabled={!isGameActive || abortMutation.isPending || isGameOver}
+                  disabled={!isGameActive || totalMoves > 1 || abortMutation.isPending || isGameOver}
                   startIcon={renderOptionalIcon(FlagRoundedIcon)}
                 >
                   Abort
@@ -933,43 +938,8 @@ export function GameDetailPage() {
                 >
                   Resign
                 </Button>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  onClick={() => navigate("/history")}
-                  startIcon={renderOptionalIcon(HistoryRoundedIcon)}
-                >
-                  History
-                </Button>
-                <Button
-                  size="small"
-                  variant="contained"
-                  onClick={() => navigate("/queue")}
-                  startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
-                >
-                  Play Again
-                </Button>
-              </Stack>
-            </Card>
-
-            <Card sx={{ borderRadius: 1.5, p: 1.2 }}>
-              <Stack spacing={1}>
-                <Typography variant="subtitle2" fontWeight={700}>
-                  Sync
-                </Typography>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  onClick={() => {
-                    void stateQuery.refetch();
-                    void movesQuery.refetch();
-                  }}
-                  startIcon={renderOptionalIcon(SyncRoundedIcon)}
-                >
-                  Refresh State
-                </Button>
                 <Typography variant="caption" color="text.secondary">
-                  Last ply synced: {syncPlyRef.current}
+                  {isMyTurn ? "Your move." : "Opponent to move."}
                 </Typography>
               </Stack>
             </Card>
@@ -994,12 +964,17 @@ export function GameDetailPage() {
                   <Stack spacing={0.8}>
                     <Button
                       size="small"
-                      variant="contained"
-                      onClick={() => rematchMutation.mutate()}
-                      disabled={!opponentId || rematchMutation.isPending}
-                      startIcon={renderOptionalIcon(ReplayRoundedIcon)}
+                      variant="outlined"
+                      onClick={() => navigate("/home")}
                     >
-                      Rematch
+                      Home
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      onClick={() => setGameOverDialogOpen(false)}
+                    >
+                      View Board
                     </Button>
                     <Button
                       size="small"
@@ -1024,16 +999,20 @@ export function GameDetailPage() {
             height: "100%",
             display: "flex",
             justifyContent: "center",
-            alignItems: "center",
+            alignItems: "flex-start",
             px: { xs: 0.2, md: 0.6 },
+            pt: { xs: 0.2, md: 0.4 },
           }}
         >
           <Stack
             spacing={1}
             sx={{
               width: "100%",
-              maxWidth: "min(88vh, calc(100vw - 520px))",
-              minWidth: { xs: 320, md: 560 },
+              maxWidth: {
+                xs: "min(calc(100vw - 16px), calc(100vh - 190px))",
+                lg: "min(calc(100vw - 560px), calc(100vh - 190px))",
+              },
+              minWidth: { xs: 290, md: 420 },
             }}
           >
             <ClockBanner
@@ -1152,7 +1131,13 @@ export function GameDetailPage() {
                 <Typography variant="subtitle2" fontWeight={700}>
                   Chat
                 </Typography>
+                {chatUnavailable ? (
+                  <Alert severity="info" sx={{ py: 0 }}>
+                    Chat endpoint is unavailable on this backend.
+                  </Alert>
+                ) : null}
                 <Box
+                  ref={chatScrollRef}
                   sx={{
                     flex: 1,
                     minHeight: 0,
@@ -1171,21 +1156,34 @@ export function GameDetailPage() {
                     <Stack spacing={0.7}>
                       {chatMessages.map((message) => (
                         <Stack key={message.id} alignItems={message.mine ? "flex-end" : "flex-start"}>
-                          <Box
-                            sx={{
-                              px: 1,
-                              py: 0.7,
-                              borderRadius: 1.2,
-                              maxWidth: "96%",
-                              bgcolor: message.mine ? "primary.main" : "action.hover",
-                              color: message.mine ? "primary.contrastText" : "text.primary",
-                            }}
+                          <Stack
+                            direction={message.mine ? "row-reverse" : "row"}
+                            spacing={0.8}
+                            alignItems="flex-end"
+                            sx={{ maxWidth: "100%" }}
                           >
-                            <Typography variant="caption" sx={{ opacity: 0.8, display: "block" }}>
-                              {message.senderName}
-                            </Typography>
-                            <Typography variant="body2">{message.message}</Typography>
-                          </Box>
+                            <Avatar
+                              src={(message.mine ? profile.avatarUrl : message.senderAvatarUrl) ?? undefined}
+                              sx={{ width: 24, height: 24, bgcolor: "primary.main", fontSize: 12 }}
+                            >
+                              {message.senderName.slice(0, 1).toUpperCase()}
+                            </Avatar>
+                            <Box
+                              sx={{
+                                px: 1,
+                                py: 0.7,
+                                borderRadius: 1.2,
+                                maxWidth: "96%",
+                                bgcolor: message.mine ? "primary.main" : "action.hover",
+                                color: message.mine ? "primary.contrastText" : "text.primary",
+                              }}
+                            >
+                              <Typography variant="caption" sx={{ opacity: 0.8, display: "block" }}>
+                                {message.senderName}
+                              </Typography>
+                              <Typography variant="body2">{message.message}</Typography>
+                            </Box>
+                          </Stack>
                         </Stack>
                       ))}
                     </Stack>
@@ -1197,12 +1195,13 @@ export function GameDetailPage() {
                     value={chatMessage}
                     onChange={(event) => setChatMessage(event.target.value)}
                     placeholder="Message"
+                    disabled={chatUnavailable}
                     fullWidth
                   />
                   <Button
                     type="submit"
                     variant="contained"
-                    disabled={sendChatMutation.isPending || chatMessage.trim().length === 0}
+                    disabled={chatUnavailable || sendChatMutation.isPending || chatMessage.trim().length === 0}
                     startIcon={renderOptionalIcon(SendRoundedIcon)}
                   >
                     Send
@@ -1236,21 +1235,19 @@ export function GameDetailPage() {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setGameOverDialogOpen(false)}>Review Board</Button>
+          <Button onClick={() => setGameOverDialogOpen(false)}>View Board</Button>
+          <Button
+            variant="outlined"
+            onClick={() => navigate("/home")}
+          >
+            Home
+          </Button>
           <Button
             variant="outlined"
             onClick={() => navigate("/queue")}
             startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
           >
             Play Again
-          </Button>
-          <Button
-            variant="contained"
-            onClick={() => rematchMutation.mutate()}
-            disabled={!opponentId || rematchMutation.isPending}
-            startIcon={renderOptionalIcon(ReplayRoundedIcon)}
-          >
-            Rematch
           </Button>
         </DialogActions>
       </Dialog>

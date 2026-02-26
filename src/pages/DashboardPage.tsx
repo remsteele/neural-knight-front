@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import {
   Alert,
+  Avatar,
   Box,
   Button,
   Card,
@@ -68,6 +69,7 @@ export function DashboardPage() {
   const recentGames = useMemo(() => extractGames(recentGamesQuery.data), [recentGamesQuery.data]);
   const currentGame = currentGames[0] ?? null;
   const isCurrentGameActive = currentGame?.status === "active";
+  const currentOpponent = currentGame ? getOpponent(currentGame, myId) : null;
 
   return (
     <AnimatedPage>
@@ -95,9 +97,12 @@ export function DashboardPage() {
                   Rating
                 </Typography>
                 <Typography variant="h4">{metric(profile.rating)}</Typography>
-                <Typography color="text.secondary">
-                  {getUserLabel(profile)}
-                </Typography>
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <Avatar src={profile.avatarUrl ?? undefined} sx={{ width: 28, height: 28, bgcolor: "primary.main" }}>
+                    {getUserLabel(profile).slice(0, 1).toUpperCase()}
+                  </Avatar>
+                  <Typography color="text.secondary">{getUserLabel(profile)}</Typography>
+                </Stack>
               </Stack>
             </CardContent>
           </Card>
@@ -185,9 +190,17 @@ export function DashboardPage() {
                 </Stack>
                 {currentGame ? (
                   <Stack spacing={1}>
-                    <Typography>
-                      vs {getUserLabel(getOpponent(currentGame, myId))}
-                    </Typography>
+                    {currentOpponent ? (
+                      <Stack direction="row" spacing={1} alignItems="center">
+                        <Avatar
+                          src={currentOpponent.avatarUrl ?? undefined}
+                          sx={{ width: 28, height: 28, bgcolor: "primary.main" }}
+                        >
+                          {getUserLabel(currentOpponent).slice(0, 1).toUpperCase()}
+                        </Avatar>
+                        <Typography>vs {getUserLabel(currentOpponent)}</Typography>
+                      </Stack>
+                    ) : null}
                     <Typography color="text.secondary">
                       {formatTimeControl(currentGame.timeControl)}
                     </Typography>
@@ -220,30 +233,42 @@ export function DashboardPage() {
                     Your completed games will appear here.
                   </Typography>
                 ) : (
-                  recentGames.slice(0, 4).map((game) => (
-                    <Stack
-                      key={game.id}
-                      direction="row"
-                      justifyContent="space-between"
-                      alignItems="center"
-                      sx={{
-                        p: 1.2,
-                        borderRadius: 2,
-                        border: "1px solid",
-                        borderColor: "divider",
-                      }}
-                    >
-                      <Box>
-                        <Typography variant="body2" fontWeight={600}>
-                          vs {getUserLabel(getOpponent(game, myId))}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {formatTimeControl(game.timeControl)}
-                        </Typography>
-                      </Box>
-                      <Chip label={formatGameResultForViewer(game, myId)} size="small" />
-                    </Stack>
-                  ))
+                  recentGames.slice(0, 4).map((game) => {
+                    const opponent = getOpponent(game, myId);
+
+                    return (
+                      <Stack
+                        key={game.id}
+                        direction="row"
+                        justifyContent="space-between"
+                        alignItems="center"
+                        sx={{
+                          p: 1.2,
+                          borderRadius: 2,
+                          border: "1px solid",
+                          borderColor: "divider",
+                        }}
+                      >
+                        <Box>
+                          <Stack direction="row" spacing={1} alignItems="center">
+                            <Avatar
+                              src={opponent.avatarUrl ?? undefined}
+                              sx={{ width: 24, height: 24, bgcolor: "primary.main" }}
+                            >
+                              {getUserLabel(opponent).slice(0, 1).toUpperCase()}
+                            </Avatar>
+                            <Typography variant="body2" fontWeight={600}>
+                              vs {getUserLabel(opponent)}
+                            </Typography>
+                          </Stack>
+                          <Typography variant="caption" color="text.secondary">
+                            {formatTimeControl(game.timeControl)}
+                          </Typography>
+                        </Box>
+                        <Chip label={formatGameResultForViewer(game, myId)} size="small" />
+                      </Stack>
+                    );
+                  })
                 )}
 
                 <Stack direction="row" spacing={1}>

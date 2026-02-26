@@ -28,7 +28,7 @@ import { motion } from "framer-motion";
 import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
-import { extractGames } from "../chess/normalize";
+import { extractGames, extractProfile, getUserLabel } from "../chess/normalize";
 import { useThemeMode } from "../theme";
 
 const drawerWidth = 280;
@@ -39,20 +39,6 @@ const navItems = [
   { label: "History", to: "/history", icon: <HistoryRoundedIcon /> },
   { label: "Profile", to: "/profile", icon: <PersonRoundedIcon /> },
 ] as const;
-
-function getDisplayName(user: unknown) {
-  if (!user || typeof user !== "object") return "Player";
-  const candidate = user as Record<string, unknown>;
-  const name =
-    candidate.display_name ??
-    candidate.displayName ??
-    candidate.username ??
-    candidate.name ??
-    candidate.email ??
-    "Player";
-
-  return typeof name === "string" ? name : "Player";
-}
 
 function isSelected(pathname: string, navPath: string) {
   if (navPath === "/home") {
@@ -85,7 +71,8 @@ export function AppLayout() {
     return sessionStorage.getItem("neural_knight_pause_active_redirect") === "1";
   });
 
-  const displayName = useMemo(() => getDisplayName(user), [user]);
+  const profile = useMemo(() => extractProfile(user), [user]);
+  const displayName = getUserLabel(profile);
 
   const handleLogout = async () => {
     await logout();
@@ -123,12 +110,6 @@ export function AppLayout() {
     navigate(`/play/${encodeURIComponent(activeId)}`, { replace: true });
   }, [activeGame?.id, autoRedirectPaused, location.pathname, navigate]);
 
-  const leaveGameView = () => {
-    sessionStorage.setItem("neural_knight_pause_active_redirect", "1");
-    setAutoRedirectPaused(true);
-    navigate("/home", { replace: true });
-  };
-
   if (isLiveGameRoute) {
     return (
       <Box
@@ -143,27 +124,6 @@ export function AppLayout() {
               : "radial-gradient(circle at 15% 20%, rgba(161,132,230,0.26), transparent 36%), radial-gradient(circle at 85% 15%, rgba(126,95,205,0.2), transparent 42%)",
         }}
       >
-        <Box
-          sx={{
-            position: "fixed",
-            top: 12,
-            left: 12,
-            zIndex: 1200,
-            display: "flex",
-            gap: 1,
-          }}
-        >
-          <Button size="small" variant="contained" onClick={leaveGameView}>
-            Home
-          </Button>
-          <Button
-            size="small"
-            variant="outlined"
-            onClick={() => navigate("/history?pause_active_redirect=1", { replace: true })}
-          >
-            History
-          </Button>
-        </Box>
         <Box component="main" sx={{ width: "100%", height: "100%" }}>
           <Outlet />
         </Box>
@@ -278,7 +238,10 @@ export function AppLayout() {
           </Tooltip>
 
           <Stack direction="row" spacing={1.2} alignItems="center" sx={{ ml: 1.5 }}>
-            <Avatar sx={{ width: 32, height: 32, bgcolor: "primary.main" }}>
+            <Avatar
+              src={profile.avatarUrl ?? undefined}
+              sx={{ width: 32, height: 32, bgcolor: "primary.main" }}
+            >
               {displayName.slice(0, 1).toUpperCase()}
             </Avatar>
             <Typography sx={{ display: { xs: "none", sm: "block" } }}>{displayName}</Typography>
