@@ -66,6 +66,15 @@ export function FriendsPage() {
   });
 
   const overview = useMemo(() => extractSocialOverview(overviewQuery.data), [overviewQuery.data]);
+  const pendingOutgoingChallengees = useMemo(() => {
+    const ids = new Set<string>();
+    for (const challenge of overview.outgoingChallenges) {
+      if (challenge.challengee.userId) {
+        ids.add(challenge.challengee.userId);
+      }
+    }
+    return ids;
+  }, [overview.outgoingChallenges]);
 
   const invalidateSocial = () => {
     queryClient.invalidateQueries({ queryKey: ["friends"] });
@@ -239,10 +248,14 @@ export function FriendsPage() {
                               size="small"
                               variant="contained"
                               startIcon={<SportsEsportsRoundedIcon />}
-                              disabled={!entry.friend.userId || createChallengeMutation.isPending}
+                              disabled={
+                                !entry.friend.userId ||
+                                createChallengeMutation.isPending ||
+                                pendingOutgoingChallengees.has(entry.friend.userId)
+                              }
                               onClick={() => entry.friend.userId && createChallengeMutation.mutate(entry.friend.userId)}
                             >
-                              Challenge
+                              {entry.friend.userId && pendingOutgoingChallengees.has(entry.friend.userId) ? "Pending" : "Challenge"}
                             </Button>
                             <Button
                               size="small"

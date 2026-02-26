@@ -144,6 +144,11 @@ export interface NotificationsSnapshot {
   unreadCount: number;
 }
 
+export interface ChallengeListSnapshot {
+  incoming: ChallengeSnapshot[];
+  outgoing: ChallengeSnapshot[];
+}
+
 const COMMON_ARRAY_KEYS = [
   "items",
   "results",
@@ -755,6 +760,21 @@ export function extractNotifications(payload: unknown): NotificationsSnapshot {
   return {
     items,
     unreadCount,
+  };
+}
+
+export function extractChallengeList(payload: unknown): ChallengeListSnapshot {
+  const unwrapped = unwrapPayload(payload);
+  const container = asRecord(unwrapped) ?? {};
+
+  const incoming = asArray(deepFind(container, ["incoming", "incoming_challenges", "incomingChallenges"]))
+    .map((entry) => normalizeChallenge(entry));
+  const outgoing = asArray(deepFind(container, ["outgoing", "outgoing_challenges", "outgoingChallenges"]))
+    .map((entry) => normalizeChallenge(entry));
+
+  return {
+    incoming,
+    outgoing,
   };
 }
 

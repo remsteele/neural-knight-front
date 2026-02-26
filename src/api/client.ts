@@ -153,14 +153,14 @@ function getErrorCode(payload: unknown) {
 }
 
 export function normalizeError(error: unknown): Error {
-  if (error instanceof Error) {
-    return error;
-  }
-
   if (axios.isAxiosError(error)) {
     const axiosError = error as AxiosError<unknown>;
     const message = getErrorMessage(axiosError.response?.data);
     return new Error(message);
+  }
+
+  if (error instanceof Error) {
+    return error;
   }
 
   return new Error("Unknown error");

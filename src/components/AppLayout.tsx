@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Alert,
   AppBar,
   Avatar,
   Badge,
@@ -14,6 +15,7 @@ import {
   ListItemText,
   Menu,
   MenuItem,
+  Snackbar,
   Stack,
   Toolbar,
   Tooltip,
@@ -67,15 +69,84 @@ function safeDecodePathSegment(value: string) {
   }
 }
 
+interface NotificationToast {
+  id: string;
+  kind: string | null;
+  title: string;
+  message: string;
+}
+
+const seenNotificationIDsStorageKey = "neural_knight_seen_notification_ids";
+const maxPersistedSeenNotificationIDs = 500;
+const notificationToastFreshWindowMs = 45_000;
+
+function notificationToastSeverity(kind: string | null) {
+  if (kind === "friend_request_declined" || kind === "challenge_declined") return "warning";
+  if (
+    kind === "friend_request_accepted" ||
+    kind === "challenge_accepted" ||
+    kind === "rematch_accepted"
+  ) {
+    return "success";
+  }
+  return "info";
+}
+
+function loadSeenNotificationIDs() {
+  if (typeof window === "undefined") return new Set<string>();
+  try {
+    const raw = window.localStorage.getItem(seenNotificationIDsStorageKey);
+    if (!raw) return new Set<string>();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set<string>();
+    return new Set(parsed.filter((value): value is string => typeof value === "string" && value.length > 0));
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function persistSeenNotificationIDs(ids: Set<string>) {
+  if (typeof window === "undefined") return;
+  try {
+    const compact = Array.from(ids).slice(-maxPersistedSeenNotificationIDs);
+    window.localStorage.setItem(seenNotificationIDsStorageKey, JSON.stringify(compact));
+  } catch {
+    // Ignore storage write errors (private mode/quota/etc).
+  }
+}
+
+function isFreshNotification(createdAt: string | null, nowMs: number) {
+  if (!createdAt) return false;
+  const parsed = Date.parse(createdAt);
+  if (!Number.isFinite(parsed)) return false;
+  return nowMs - parsed <= notificationToastFreshWindowMs;
+}
+
+function formatNotificationSentAt(createdAt: string | null, nowMs = Date.now()) {
+  if (!createdAt) return "";
+  const parsed = Date.parse(createdAt);
+  if (!Number.isFinite(parsed)) return "";
+
+  const diffMs = nowMs - parsed;
+  if (diffMs < 60_000) return "Just now";
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)}m ago`;
+  if (diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)}h ago`;
+  return new Date(parsed).toLocaleString();
+}
+
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notificationsAnchor, setNotificationsAnchor] = useState<HTMLElement | null>(null);
+  const [notificationToastQueue, setNotificationToastQueue] = useState<NotificationToast[]>([]);
+  const [activeNotificationToast, setActiveNotificationToast] = useState<NotificationToast | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { mode, toggleMode } = useThemeMode();
   const { user, logout, isAuthenticated } = useAuth();
   const isLiveGameRoute = location.pathname.startsWith("/play/");
+  const notificationsInitializedRef = useRef(false);
+  const seenNotificationIDsRef = useRef<Set<string>>(loadSeenNotificationIDs());
   const [autoRedirectPaused, setAutoRedirectPaused] = useState(() => {
     return sessionStorage.getItem("neural_knight_pause_active_redirect") === "1";
   });
@@ -162,6 +233,76 @@ export function AppLayout() {
   });
 
   useEffect(() => {
+    if (isAuthenticated) return;
+    notificationsInitializedRef.current = false;
+    seenNotificationIDsRef.current.clear();
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(seenNotificationIDsStorageKey);
+    }
+    setNotificationToastQueue([]);
+    setActiveNotificationToast(null);
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    if (!notificationsQuery.isSuccess) return;
+
+    const seenIDs = seenNotificationIDsRef.current;
+    let seenChanged = false;
+    if (!notificationsInitializedRef.current) {
+      for (const notification of notificationsState.items) {
+        if (notification.id && !seenIDs.has(notification.id)) {
+          seenIDs.add(notification.id);
+          seenChanged = true;
+        }
+      }
+      if (seenChanged) {
+        persistSeenNotificationIDs(seenIDs);
+      }
+      notificationsInitializedRef.current = true;
+      return;
+    }
+
+    const nowMs = Date.now();
+    const newToasts: NotificationToast[] = [];
+    for (const notification of notificationsState.items) {
+      if (!notification.id || seenIDs.has(notification.id)) {
+        continue;
+      }
+      seenIDs.add(notification.id);
+      seenChanged = true;
+      if (isFreshNotification(notification.createdAt, nowMs)) {
+        newToasts.push({
+          id: notification.id,
+          kind: notification.kind,
+          title: notification.title,
+          message: notification.message,
+        });
+      }
+    }
+
+    if (seenChanged) {
+      persistSeenNotificationIDs(seenIDs);
+    }
+
+    if (newToasts.length > 0) {
+      setNotificationToastQueue((current) => [...current, ...newToasts]);
+    }
+  }, [isAuthenticated, notificationsQuery.isSuccess, notificationsState.items]);
+
+  useEffect(() => {
+    if (activeNotificationToast || notificationToastQueue.length === 0) return;
+    const [nextToast, ...rest] = notificationToastQueue;
+    setActiveNotificationToast(nextToast);
+    setNotificationToastQueue(rest);
+  }, [activeNotificationToast, notificationToastQueue]);
+
+  const closeNotificationToast = (_event?: unknown, reason?: string) => {
+    if (reason === "clickaway") return;
+    setActiveNotificationToast(null);
+  };
+
+  useEffect(() => {
     if (!location.search.includes("pause_active_redirect=1")) return;
     sessionStorage.setItem("neural_knight_pause_active_redirect", "1");
     setAutoRedirectPaused(true);
@@ -181,22 +322,42 @@ export function AppLayout() {
 
   if (isLiveGameRoute) {
     return (
-      <Box
-        sx={{
-          width: "100%",
-          height: "100vh",
-          overflow: "hidden",
-          backgroundColor: "background.default",
-          backgroundImage:
-            mode === "dark"
-              ? "radial-gradient(circle at 15% 20%, rgba(126,91,206,0.2), transparent 38%), radial-gradient(circle at 85% 15%, rgba(83,58,148,0.24), transparent 42%)"
-              : "radial-gradient(circle at 15% 20%, rgba(161,132,230,0.26), transparent 36%), radial-gradient(circle at 85% 15%, rgba(126,95,205,0.2), transparent 42%)",
-        }}
-      >
-        <Box component="main" sx={{ width: "100%", height: "100%" }}>
-          <Outlet />
+      <>
+        <Box
+          sx={{
+            width: "100%",
+            height: "100vh",
+            overflow: "hidden",
+            backgroundColor: "background.default",
+            backgroundImage:
+              mode === "dark"
+                ? "radial-gradient(circle at 15% 20%, rgba(126,91,206,0.2), transparent 38%), radial-gradient(circle at 85% 15%, rgba(83,58,148,0.24), transparent 42%)"
+                : "radial-gradient(circle at 15% 20%, rgba(161,132,230,0.26), transparent 36%), radial-gradient(circle at 85% 15%, rgba(126,95,205,0.2), transparent 42%)",
+          }}
+        >
+          <Box component="main" sx={{ width: "100%", height: "100%" }}>
+            <Outlet />
+          </Box>
         </Box>
-      </Box>
+        <Snackbar
+          open={Boolean(activeNotificationToast)}
+          autoHideDuration={2600}
+          onClose={closeNotificationToast}
+          anchorOrigin={{ vertical: "top", horizontal: "right" }}
+        >
+          <Alert
+            onClose={closeNotificationToast}
+            severity={notificationToastSeverity(activeNotificationToast?.kind ?? null)}
+            variant="standard"
+            sx={{ width: "100%", maxWidth: 360 }}
+          >
+            <Typography fontWeight={700} variant="body2">
+              {activeNotificationToast?.title ?? "New Notification"}
+            </Typography>
+            <Typography variant="caption">{activeNotificationToast?.message ?? ""}</Typography>
+          </Alert>
+        </Snackbar>
+      </>
     );
   }
 
@@ -373,6 +534,7 @@ export function AppLayout() {
               declineFriendRequestMutation.isPending ||
               acceptChallengeMutation.isPending ||
               declineChallengeMutation.isPending;
+            const sentAtLabel = formatNotificationSentAt(notification.createdAt);
 
             return (
               <Box
@@ -394,6 +556,11 @@ export function AppLayout() {
                       <Typography variant="body2" color="text.secondary" noWrap>
                         {notification.message}
                       </Typography>
+                      {sentAtLabel ? (
+                        <Typography variant="caption" color="text.secondary">
+                          {sentAtLabel}
+                        </Typography>
+                      ) : null}
                     </Box>
                     {!notification.isRead && notification.id ? (
                       <Button
@@ -489,6 +656,25 @@ export function AppLayout() {
           })
         )}
       </Menu>
+
+      <Snackbar
+        open={Boolean(activeNotificationToast)}
+        autoHideDuration={2600}
+        onClose={closeNotificationToast}
+        anchorOrigin={{ vertical: "top", horizontal: "right" }}
+      >
+        <Alert
+          onClose={closeNotificationToast}
+          severity={notificationToastSeverity(activeNotificationToast?.kind ?? null)}
+          variant="standard"
+          sx={{ width: "100%", maxWidth: 360 }}
+        >
+          <Typography fontWeight={700} variant="body2">
+            {activeNotificationToast?.title ?? "New Notification"}
+          </Typography>
+          <Typography variant="caption">{activeNotificationToast?.message ?? ""}</Typography>
+        </Alert>
+      </Snackbar>
 
       <Box component="nav" sx={{ width: { md: drawerWidth }, flexShrink: { md: 0 } }}>
         <Drawer

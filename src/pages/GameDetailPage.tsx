@@ -37,6 +37,7 @@ import { BoardSquare, START_FEN } from "../chess/board";
 import { GameSyncSnapshot, LiveStateSnapshot, mergeMoves, parseGameSync, parseLiveState } from "../chess/live";
 import {
   extractChatMessages,
+  extractChallengeList,
   extractGame,
   extractMoves,
   extractProfile,
@@ -86,6 +87,10 @@ function timeControlFromGame(timeControl: string | null, incrementMs: number | n
   if (timeControl) return formatTimeControl(timeControl);
   if (incrementMs === null) return "Live";
   return `+${Math.floor(incrementMs / 1000)}`;
+}
+
+function socialLabel(displayName: string | null, username: string | null, userId: string | null) {
+  return displayName ?? username ?? (userId ? `Player ${userId.slice(0, 6)}` : "Player");
 }
 
 function normalizeSyncState(payload: unknown): GameSyncSnapshot | null {
@@ -589,6 +594,25 @@ export function GameDetailPage() {
     ? `${gameId}:${derivedOutcome.kind}:${derivedOutcome.reason}:${game?.result ?? "none"}:${moves.length}`
     : null;
 
+  const challengesQuery = useQuery({
+    queryKey: ["play", "challenges", gameId],
+    queryFn: () => apiClient.listChallenges({ limit: 50, offset: 0 }),
+    enabled: Boolean(gameId) && isGameOver,
+    refetchInterval: isGameOver ? 5000 : false,
+    staleTime: 1000,
+  });
+
+  const challengeList = useMemo(
+    () => extractChallengeList(challengesQuery.data),
+    [challengesQuery.data],
+  );
+
+  const incomingRematchChallenge = useMemo(() => {
+    return challengeList.incoming.find((challenge) => {
+      return challenge.sourceGameId === gameId && (challenge.status ?? "").toLowerCase() === "pending";
+    }) ?? null;
+  }, [challengeList.incoming, gameId]);
+
   useEffect(() => {
     if (!gameOutcomeKey || !derivedOutcome) return;
     if (shownOutcomeRef.current === gameOutcomeKey) return;
@@ -751,6 +775,30 @@ export function GameDetailPage() {
     },
   });
 
+  const acceptIncomingRematchMutation = useMutation({
+    mutationFn: (challengeId: string) => apiClient.acceptChallenge(challengeId),
+    onSuccess: (payload) => {
+      void queryClient.invalidateQueries({ queryKey: ["friends"] });
+      void queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      void challengesQuery.refetch();
+
+      const payloadRecord = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+      const rematchGame = extractGame(payloadRecord?.game);
+      if (rematchGame?.id) {
+        navigate(`/play/${encodeURIComponent(rematchGame.id)}`);
+      }
+    },
+  });
+
+  const declineIncomingRematchMutation = useMutation({
+    mutationFn: (challengeId: string) => apiClient.declineChallenge(challengeId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["friends"] });
+      void queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      void challengesQuery.refetch();
+    },
+  });
+
   const sendChatMutation = useMutation({
     mutationFn: (message: string) => apiClient.sendChat(gameId, { message }),
     onSuccess: () => {
@@ -863,7 +911,18 @@ export function GameDetailPage() {
     drawMutation.error ??
     abortMutation.error ??
     rematchMutation.error ??
+    acceptIncomingRematchMutation.error ??
+    declineIncomingRematchMutation.error ??
     null;
+  const rematchResolutionPending =
+    acceptIncomingRematchMutation.isPending || declineIncomingRematchMutation.isPending;
+  const incomingRematchFrom = incomingRematchChallenge
+    ? socialLabel(
+        incomingRematchChallenge.challenger.displayName,
+        incomingRematchChallenge.challenger.username,
+        incomingRematchChallenge.challenger.userId,
+      )
+    : null;
 
   if (!gameId) {
     return (
@@ -986,15 +1045,43 @@ export function GameDetailPage() {
                     </Typography>
                   ) : null}
                   <Stack spacing={0.8}>
-                    <Button
-                      size="small"
-                      variant="contained"
-                      onClick={() => rematchMutation.mutate()}
-                      disabled={rematchMutation.isPending}
-                      startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
-                    >
-                      {rematchMutation.isPending ? "Sending..." : "Request Rematch"}
-                    </Button>
+                    {incomingRematchChallenge ? (
+                      <>
+                        <Alert severity="info" sx={{ py: 0 }}>
+                          {incomingRematchFrom} requested a rematch.
+                        </Alert>
+                        <Typography variant="caption" color="text.secondary">
+                          {formatTimeControl(incomingRematchChallenge.timeControl)} • {incomingRematchChallenge.isRated ? "Rated" : "Casual"}
+                        </Typography>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          onClick={() => incomingRematchChallenge.id && acceptIncomingRematchMutation.mutate(incomingRematchChallenge.id)}
+                          disabled={!incomingRematchChallenge.id || rematchResolutionPending}
+                          startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
+                        >
+                          {acceptIncomingRematchMutation.isPending ? "Starting..." : "Accept Rematch"}
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          onClick={() => incomingRematchChallenge.id && declineIncomingRematchMutation.mutate(incomingRematchChallenge.id)}
+                          disabled={!incomingRematchChallenge.id || rematchResolutionPending}
+                        >
+                          {declineIncomingRematchMutation.isPending ? "Declining..." : "Decline Rematch"}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="small"
+                        variant="contained"
+                        onClick={() => rematchMutation.mutate()}
+                        disabled={rematchMutation.isPending}
+                        startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
+                      >
+                        {rematchMutation.isPending ? "Sending..." : "Request Rematch"}
+                      </Button>
+                    )}
                     <Button
                       size="small"
                       variant="outlined"
@@ -1265,18 +1352,43 @@ export function GameDetailPage() {
                 Duration: {Math.floor(gameDurationSeconds / 60)}m {gameDurationSeconds % 60}s
               </Typography>
             ) : null}
+            {incomingRematchChallenge ? (
+              <Alert severity="info" sx={{ mt: 1 }}>
+                {incomingRematchFrom} requested a rematch ({formatTimeControl(incomingRematchChallenge.timeControl)} • {incomingRematchChallenge.isRated ? "Rated" : "Casual"}).
+              </Alert>
+            ) : null}
           </Stack>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setGameOverDialogOpen(false)}>View Board</Button>
-          <Button
-            variant="contained"
-            onClick={() => rematchMutation.mutate()}
-            disabled={rematchMutation.isPending}
-            startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
-          >
-            {rematchMutation.isPending ? "Sending..." : "Request Rematch"}
-          </Button>
+          {incomingRematchChallenge ? (
+            <>
+              <Button
+                variant="contained"
+                onClick={() => incomingRematchChallenge.id && acceptIncomingRematchMutation.mutate(incomingRematchChallenge.id)}
+                disabled={!incomingRematchChallenge.id || rematchResolutionPending}
+                startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
+              >
+                {acceptIncomingRematchMutation.isPending ? "Starting..." : "Accept Rematch"}
+              </Button>
+              <Button
+                variant="outlined"
+                onClick={() => incomingRematchChallenge.id && declineIncomingRematchMutation.mutate(incomingRematchChallenge.id)}
+                disabled={!incomingRematchChallenge.id || rematchResolutionPending}
+              >
+                {declineIncomingRematchMutation.isPending ? "Declining..." : "Decline Rematch"}
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant="contained"
+              onClick={() => rematchMutation.mutate()}
+              disabled={rematchMutation.isPending}
+              startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
+            >
+              {rematchMutation.isPending ? "Sending..." : "Request Rematch"}
+            </Button>
+          )}
           <Button
             variant="outlined"
             onClick={() => navigate("/home")}
