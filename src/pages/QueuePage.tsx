@@ -26,6 +26,7 @@ import {
   extractGames,
   extractQueueSnapshot,
   formatTimeControl,
+  normalizeTimeControlForRequest,
 } from "../chess/normalize";
 import { getErrorMessage } from "../utils/error";
 
@@ -36,11 +37,11 @@ const ratingOptions = [
 ];
 
 const timeControlOptions = [
-  { value: "bullet-1|0", label: "Bullet 1+0" },
-  { value: "blitz-3|2", label: "Blitz 3+2" },
-  { value: "blitz-5|0", label: "Blitz 5+0" },
-  { value: "rapid-10|0", label: "Rapid 10+0" },
-  { value: "rapid-15|10", label: "Rapid 15+10" },
+  { value: "bullet_1_0", label: "Bullet 1+0" },
+  { value: "blitz_3_2", label: "Blitz 3+2" },
+  { value: "blitz_5_0", label: "Blitz 5+0" },
+  { value: "rapid_10_0", label: "Rapid 10+0" },
+  { value: "rapid_15_10", label: "Rapid 15+10" },
 ];
 
 export function QueuePage() {
@@ -48,7 +49,7 @@ export function QueuePage() {
   const queryClient = useQueryClient();
 
   const [ratingPreference, setRatingPreference] = useState("similar_rating");
-  const [timeControl, setTimeControl] = useState("blitz-5|0");
+  const [timeControl, setTimeControl] = useState("blitz_5_0");
 
   const queueStatusQuery = useQuery({
     queryKey: ["queue", "status"],
@@ -59,9 +60,9 @@ export function QueuePage() {
     },
   });
 
-  const activeGamesQuery = useQuery({
-    queryKey: ["queue", "active-games"],
-    queryFn: () => apiClient.listGames({ status: "active", limit: 6, offset: 0 }),
+  const currentGameQuery = useQuery({
+    queryKey: ["queue", "current-game"],
+    queryFn: () => apiClient.listGames({ status: "active", limit: 1, offset: 0 }),
     refetchInterval: 7000,
   });
 
@@ -69,7 +70,7 @@ export function QueuePage() {
     mutationFn: () =>
       apiClient.queueJoin({
         rating_preference: ratingPreference,
-        time_control: timeControl,
+        time_control: normalizeTimeControlForRequest(timeControl) ?? timeControl,
       }),
     onSuccess: (payload) => {
       const queueSnapshot = extractQueueSnapshot(payload);
@@ -99,8 +100,9 @@ export function QueuePage() {
     return extractQueueSnapshot(latest);
   }, [joinMutation.data, leaveMutation.isSuccess, queueStatusQuery.data]);
 
-  const activeGames = useMemo(() => extractGames(activeGamesQuery.data), [activeGamesQuery.data]);
-  const activeGame = activeGames[0] ?? null;
+  const currentGames = useMemo(() => extractGames(currentGameQuery.data), [currentGameQuery.data]);
+  const currentGame = currentGames[0] ?? null;
+  const isCurrentGameActive = currentGame?.status === "active";
 
   useEffect(() => {
     if (!queueState.matchedGameId) return;
@@ -229,8 +231,8 @@ export function QueuePage() {
             <Card>
               <CardContent>
                 <Stack spacing={1.5}>
-                  <Typography variant="h6">Resume Active Game</Typography>
-                  {activeGame ? (
+                  <Typography variant="h6">Current Game</Typography>
+                  {currentGame ? (
                     <Box
                       sx={{
                         p: 1.5,
@@ -241,25 +243,28 @@ export function QueuePage() {
                     >
                       <Stack direction="row" justifyContent="space-between" alignItems="center">
                         <Box>
-                          <Typography fontWeight={600}>Game {activeGame.id.slice(0, 8)}</Typography>
+                          <Typography fontWeight={600}>Game {currentGame.id.slice(0, 8)}</Typography>
                           <Typography variant="body2" color="text.secondary">
-                            {formatTimeControl(activeGame.timeControl)}
+                            {formatTimeControl(currentGame.timeControl)}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            Status: {currentGame.status}
                           </Typography>
                         </Box>
                         <Button
                           component={RouterLink}
-                          to={`/play/${encodeURIComponent(activeGame.id)}`}
-                          variant="contained"
+                          to={`/play/${encodeURIComponent(currentGame.id)}`}
+                          variant={isCurrentGameActive ? "contained" : "outlined"}
                           size="small"
                           startIcon={<PlayArrowRoundedIcon />}
                         >
-                          Continue
+                          {isCurrentGameActive ? "Continue" : "Review"}
                         </Button>
                       </Stack>
                     </Box>
                   ) : (
                     <Typography color="text.secondary">
-                      No active game yet. Join queue to start one.
+                      No game yet. Join queue to start one.
                     </Typography>
                   )}
                 </Stack>

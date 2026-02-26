@@ -1,14 +1,8 @@
-import { useMemo } from "react";
-import { Box, useTheme } from "@mui/material";
-import { motion } from "framer-motion";
-import {
-  BoardOrientation,
-  BoardSquare,
-  boardSquares,
-  isDarkSquare,
-  pieceGlyph,
-  pieceMapFromFen,
-} from "../chess/board";
+import { CSSProperties, ComponentType, useMemo } from "react";
+import * as ChessboardLibrary from "react-chessboard";
+import type { ChessboardOptions } from "react-chessboard";
+import { Box, Typography } from "@mui/material";
+import { BoardOrientation, BoardSquare, PieceColor } from "../chess/board";
 
 interface LastMoveHint {
   from: BoardSquare;
@@ -21,12 +15,19 @@ interface ChessBoardProps {
   selectedSquare: BoardSquare | null;
   highlightedSquares?: BoardSquare[];
   lastMove?: LastMoveHint | null;
+  checkedSquare?: BoardSquare | null;
   disabled?: boolean;
+  draggablePieceColor?: PieceColor | null;
   onSquareClick?: (square: BoardSquare) => void;
+  onPieceDrop?: (from: BoardSquare, to: BoardSquare) => boolean | void;
 }
 
-const MotionButton = motion.button;
-const MotionSpan = motion.span;
+function dotSquareStyle(): CSSProperties {
+  return {
+    background:
+      "radial-gradient(circle, rgba(58, 39, 95, 0.32) 20%, rgba(58, 39, 95, 0) 22%)",
+  };
+}
 
 export function ChessBoard({
   fen,
@@ -34,138 +35,131 @@ export function ChessBoard({
   selectedSquare,
   highlightedSquares = [],
   lastMove,
+  checkedSquare = null,
   disabled = false,
+  draggablePieceColor,
   onSquareClick,
+  onPieceDrop,
 }: ChessBoardProps) {
-  const theme = useTheme();
-  const squares = useMemo(() => boardSquares(orientation), [orientation]);
-  const pieces = useMemo(() => pieceMapFromFen(fen), [fen]);
-  const highlights = useMemo(() => new Set(highlightedSquares), [highlightedSquares]);
-  const lastMoveSquares = useMemo(() => {
-    if (!lastMove) return new Set<BoardSquare>();
-    return new Set<BoardSquare>([lastMove.from, lastMove.to]);
-  }, [lastMove]);
+  const ChessboardComponent = useMemo(() => {
+    const record = ChessboardLibrary as Record<string, unknown>;
+    const candidate = (record.Chessboard ?? record.default) as unknown;
+    if (typeof candidate === "function" || (typeof candidate === "object" && candidate !== null)) {
+      return candidate as ComponentType<{ options?: ChessboardOptions }>;
+    }
+    return null;
+  }, []);
 
-  return (
-    <Box
-      sx={{
-        width: "100%",
-        maxWidth: 640,
-        aspectRatio: "1 / 1",
-        borderRadius: 3,
-        overflow: "hidden",
-        border: "1px solid rgba(145,116,208,0.6)",
-        boxShadow: "0 20px 40px rgba(51, 22, 91, 0.35)",
-      }}
-    >
+  const squareStyles = useMemo(() => {
+    const styles: Record<string, CSSProperties> = {};
+
+    for (const square of highlightedSquares) {
+      styles[square] = {
+        ...dotSquareStyle(),
+      };
+    }
+
+    if (selectedSquare) {
+      styles[selectedSquare] = {
+        ...(styles[selectedSquare] ?? {}),
+        boxShadow: "inset 0 0 0 3px rgba(53, 34, 91, 0.88)",
+      };
+    }
+
+    if (lastMove?.from) {
+      styles[lastMove.from] = {
+        ...(styles[lastMove.from] ?? {}),
+        boxShadow: "inset 0 0 0 3px rgba(255, 230, 151, 0.88)",
+      };
+    }
+
+    if (lastMove?.to) {
+      styles[lastMove.to] = {
+        ...(styles[lastMove.to] ?? {}),
+        boxShadow: "inset 0 0 0 3px rgba(255, 230, 151, 0.88)",
+      };
+    }
+
+    if (checkedSquare) {
+      styles[checkedSquare] = {
+        ...(styles[checkedSquare] ?? {}),
+        boxShadow: "inset 0 0 0 3px rgba(242, 79, 79, 0.95)",
+        backgroundColor: "rgba(242, 79, 79, 0.35)",
+      };
+    }
+
+    return styles;
+  }, [checkedSquare, highlightedSquares, lastMove?.from, lastMove?.to, selectedSquare]);
+
+  if (!ChessboardComponent) {
+    return (
       <Box
         sx={{
           width: "100%",
           height: "100%",
           display: "grid",
-          gridTemplateColumns: "repeat(8, minmax(0, 1fr))",
+          placeItems: "center",
+          border: "1px solid",
+          borderColor: "divider",
+          bgcolor: "background.paper",
         }}
       >
-        {squares.map((square) => {
-          const piece = pieces.get(square);
-          const dark = isDarkSquare(square);
-          const selected = selectedSquare === square;
-          const last = lastMoveSquares.has(square);
-          const hint = highlights.has(square);
-
-          const lightSquare = "linear-gradient(145deg, #f4eaff 0%, #d8c4ff 100%)";
-          const darkSquare = "linear-gradient(145deg, #7d56be 0%, #5a338f 100%)";
-
-          const baseBackground = dark ? darkSquare : lightSquare;
-          const overlay =
-            selected || hint || last
-              ? "radial-gradient(circle at center, rgba(255,255,255,0.56), rgba(255,255,255,0) 70%)"
-              : "none";
-
-          const showFileLabel =
-            (orientation === "white" && square[1] === "1") ||
-            (orientation === "black" && square[1] === "8");
-          const showRankLabel =
-            (orientation === "white" && square[0] === "a") ||
-            (orientation === "black" && square[0] === "h");
-
-          return (
-            <MotionButton
-              key={square}
-              aria-label={`Square ${square}`}
-              type="button"
-              onClick={() => onSquareClick?.(square)}
-              disabled={disabled}
-              whileTap={disabled ? undefined : { scale: 0.98 }}
-              style={{
-                border: "none",
-                margin: 0,
-                padding: 0,
-                cursor: disabled ? "default" : "pointer",
-                position: "relative",
-                display: "grid",
-                placeItems: "center",
-                backgroundImage: `${overlay}, ${baseBackground}`,
-                backgroundColor: dark ? "#62399a" : "#ead7ff",
-                transition: "background-image 180ms ease",
-              }}
-            >
-              {showRankLabel ? (
-                <Box
-                  sx={{
-                    position: "absolute",
-                    top: 4,
-                    left: 6,
-                    color: dark ? "rgba(255,255,255,0.8)" : "rgba(72,43,114,0.8)",
-                    fontSize: 11,
-                    fontWeight: 700,
-                    fontFamily: theme.typography.fontFamily,
-                  }}
-                >
-                  {square[1]}
-                </Box>
-              ) : null}
-              {showFileLabel ? (
-                <Box
-                  sx={{
-                    position: "absolute",
-                    bottom: 4,
-                    right: 6,
-                    color: dark ? "rgba(255,255,255,0.8)" : "rgba(72,43,114,0.8)",
-                    fontSize: 11,
-                    fontWeight: 700,
-                    textTransform: "lowercase",
-                    fontFamily: theme.typography.fontFamily,
-                  }}
-                >
-                  {square[0]}
-                </Box>
-              ) : null}
-              {piece ? (
-                <MotionSpan
-                  key={`${piece.square}-${piece.color}-${piece.role}`}
-                  initial={{ scale: 0.6, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  transition={{ duration: 0.2, ease: [0.25, 0.8, 0.25, 1] }}
-                  style={{
-                    fontSize: "clamp(1.7rem, 4vw, 3rem)",
-                    lineHeight: 1,
-                    userSelect: "none",
-                    color: piece.color === "w" ? "#f8f2ff" : "#221038",
-                    textShadow:
-                      piece.color === "w"
-                        ? "0 2px 0 rgba(38, 18, 66, 0.7)"
-                        : "0 2px 0 rgba(255, 255, 255, 0.15)",
-                    fontFamily: '"Segoe UI Symbol", "Noto Sans Symbols 2", serif',
-                  }}
-                >
-                  {pieceGlyph(piece)}
-                </MotionSpan>
-              ) : null}
-            </MotionButton>
-          );
-        })}
+        <Typography variant="body2" color="error">
+          Board failed to load.
+        </Typography>
       </Box>
-    </Box>
+    );
+  }
+
+  const options: ChessboardOptions = {
+    id: "live-game-board",
+    position: fen,
+    boardOrientation: orientation,
+    boardStyle: {
+      width: "100%",
+      height: "100%",
+      borderRadius: 0,
+      boxShadow: "0 16px 32px rgba(37, 19, 74, 0.28)",
+    },
+    lightSquareStyle: {
+      backgroundColor: "#f5f1ff",
+    },
+    darkSquareStyle: {
+      backgroundColor: "#8a63c8",
+    },
+    squareStyles,
+    dropSquareStyle: {
+      boxShadow: "inset 0 0 0 4px rgba(184, 246, 196, 0.95)",
+      backgroundColor: "rgba(184, 246, 196, 0.3)",
+    },
+    draggingPieceStyle: {
+      filter: "drop-shadow(0 12px 16px rgba(18, 8, 36, 0.6))",
+    },
+    animationDurationInMs: 190,
+    showAnimations: true,
+    showNotation: true,
+    allowDragging: !disabled,
+    canDragPiece: ({ piece }) => {
+      if (disabled) return false;
+      if (!draggablePieceColor) return true;
+      const pieceType = piece?.pieceType?.toLowerCase() ?? "";
+      if (!pieceType) return false;
+      return draggablePieceColor === "w"
+        ? pieceType.startsWith("w")
+        : pieceType.startsWith("b");
+    },
+    onSquareClick: ({ square }) => {
+      if (!square) return;
+      onSquareClick?.(square as BoardSquare);
+    },
+    onPieceDrop: ({ sourceSquare, targetSquare }) => {
+      if (!targetSquare) return false;
+      const result = onPieceDrop?.(sourceSquare as BoardSquare, targetSquare as BoardSquare);
+      return result ?? true;
+    },
+  };
+
+  return (
+    <ChessboardComponent options={options} />
   );
 }

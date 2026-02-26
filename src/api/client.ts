@@ -11,6 +11,7 @@ import {
   PostChatMessageRequest,
   RefreshTokenRequest,
   RegisterRequest,
+  SyncGameParams,
   UpdateMyProfileRequest,
 } from "./types";
 
@@ -22,9 +23,14 @@ const api = axios.create({
 });
 
 let accessToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setApiAccessToken(token: string | null) {
   accessToken = token;
+}
+
+export function setApiUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
 }
 
 api.interceptors.request.use((config) => {
@@ -33,6 +39,20 @@ api.interceptors.request.use((config) => {
   }
   return config;
 });
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      const hadAuthHeader =
+        Boolean(error.config?.headers?.Authorization) || Boolean(accessToken);
+      if (hadAuthHeader) {
+        unauthorizedHandler?.();
+      }
+    }
+    return Promise.reject(error);
+  },
+);
 
 function cleanParams(params?: object) {
   if (!params) return undefined;
@@ -69,6 +89,24 @@ function getErrorMessage(payload: unknown) {
   return "Request failed";
 }
 
+function getErrorCode(payload: unknown) {
+  if (!payload || typeof payload !== "object") {
+    return null;
+  }
+
+  const nestedCode = (payload as { error?: { code?: unknown } }).error?.code;
+  if (typeof nestedCode === "string" && nestedCode.trim().length > 0) {
+    return nestedCode.trim().toLowerCase();
+  }
+
+  const directCode = (payload as { code?: unknown }).code;
+  if (typeof directCode === "string" && directCode.trim().length > 0) {
+    return directCode.trim().toLowerCase();
+  }
+
+  return null;
+}
+
 export function normalizeError(error: unknown): Error {
   if (error instanceof Error) {
     return error;
@@ -81,6 +119,15 @@ export function normalizeError(error: unknown): Error {
   }
 
   return new Error("Unknown error");
+}
+
+export function getApiErrorCode(error: unknown): string | null {
+  if (!axios.isAxiosError(error)) {
+    return null;
+  }
+
+  const payload = (error as AxiosError<unknown>).response?.data;
+  return getErrorCode(payload);
 }
 
 export const apiClient = {
@@ -156,6 +203,23 @@ export const apiClient = {
       `/api/v1/games/${encodeURIComponent(id)}/moves`,
       payload,
     );
+    return unwrap(response);
+  },
+
+  async resignGame(id: string) {
+    const response = await api.post(`/api/v1/games/${encodeURIComponent(id)}/resign`);
+    return unwrap(response);
+  },
+
+  async getGameState(id: string) {
+    const response = await api.get(`/api/v1/games/${encodeURIComponent(id)}/state`);
+    return unwrap(response);
+  },
+
+  async syncGame(id: string, params?: SyncGameParams) {
+    const response = await api.get(`/api/v1/games/${encodeURIComponent(id)}/sync`, {
+      params: cleanParams(params),
+    });
     return unwrap(response);
   },
 

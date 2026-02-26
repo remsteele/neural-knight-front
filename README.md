@@ -26,18 +26,26 @@ VITE_API_BASE_URL=http://localhost:8080
 
 ## Run With Docker Compose
 
+Run production static build (nginx):
+
 ```bash
-docker compose up --build
+docker compose --profile prod up --build
 ```
 
-- Frontend URL: `http://localhost:5173`
-- Backend URL baked into build: `http://localhost:8080`
+Run Vite dev server with full (non-minified) React errors:
+
+```bash
+docker compose --profile dev-full-errors up --build
+```
+
+- Dev URL (full errors): `http://localhost:5173`
+- Prod URL (nginx build): `http://localhost:4173`
+- Default API base URL: `http://localhost:8080`
 
 If your backend URL changes, rebuild with:
 
 ```bash
-docker compose build --build-arg VITE_API_BASE_URL=http://your-host:8080
-docker compose up
+VITE_API_BASE_URL=http://your-host:8080 docker compose --profile prod up --build
 ```
 
 ## Implemented Pages

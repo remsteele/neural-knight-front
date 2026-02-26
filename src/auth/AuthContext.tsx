@@ -1,11 +1,17 @@
 import {
   createContext,
   PropsWithChildren,
+  useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
 } from "react";
-import { apiClient, setApiAccessToken } from "../api/client";
+import {
+  apiClient,
+  setApiAccessToken,
+  setApiUnauthorizedHandler,
+} from "../api/client";
 import { LoginRequest, RegisterRequest } from "../api/types";
 import {
   clearTokens,
@@ -53,6 +59,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
     saveTokens({ accessToken: nextAccess, refreshToken: nextRefresh });
   };
 
+  const clearSession = useCallback(() => {
+    persistTokens(null, null);
+    setUser(null);
+    clearTokens();
+    clearUser();
+  }, []);
+
   const applyAuthPayload = (payload: unknown) => {
     const parsed = extractAuthBundle(payload);
     const nextAccess = parsed.accessToken ?? accessToken;
@@ -66,12 +79,53 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
   };
 
-  const clearSession = () => {
-    persistTokens(null, null);
-    setUser(null);
-    clearTokens();
-    clearUser();
-  };
+  useEffect(() => {
+    setApiUnauthorizedHandler(() => {
+      clearSession();
+    });
+    return () => {
+      setApiUnauthorizedHandler(null);
+    };
+  }, [clearSession]);
+
+  useEffect(() => {
+    const handler = (event: StorageEvent) => {
+      if (event.key !== "neural_knight_tokens") return;
+      if (!event.newValue) {
+        clearSession();
+      }
+    };
+    window.addEventListener("storage", handler);
+    return () => {
+      window.removeEventListener("storage", handler);
+    };
+  }, [clearSession]);
+
+  useEffect(() => {
+    const verifyStoredToken = () => {
+      if (!accessToken) return;
+      const stored = loadTokens();
+      if (!stored.accessToken) {
+        clearSession();
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        verifyStoredToken();
+      }
+    };
+
+    const interval = window.setInterval(verifyStoredToken, 5000);
+    window.addEventListener("focus", verifyStoredToken);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", verifyStoredToken);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [accessToken, clearSession]);
 
   const login = async (payload: LoginRequest) => {
     const response = await apiClient.login(payload);

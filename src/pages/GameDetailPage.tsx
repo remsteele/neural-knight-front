@@ -1,10 +1,18 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  FormEvent,
+  ReactNode,
+  createElement,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Alert,
+  Avatar,
   Box,
   Button,
   Card,
-  CardContent,
   Chip,
   Dialog,
   DialogActions,
@@ -15,28 +23,34 @@ import {
   Typography,
 } from "@mui/material";
 import Grid from "@mui/material/Grid2";
-import SendRoundedIcon from "@mui/icons-material/SendRounded";
-import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import SyncRoundedIcon from "@mui/icons-material/SyncRounded";
+import CompareArrowsRoundedIcon from "@mui/icons-material/CompareArrowsRounded";
 import FlagRoundedIcon from "@mui/icons-material/FlagRounded";
-import { Link as RouterLink, useParams } from "react-router-dom";
+import HandshakeRoundedIcon from "@mui/icons-material/HandshakeRounded";
+import SendRoundedIcon from "@mui/icons-material/SendRounded";
+import ReplayRoundedIcon from "@mui/icons-material/ReplayRounded";
+import SportsEsportsRoundedIcon from "@mui/icons-material/SportsEsportsRounded";
+import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiClient } from "../api/client";
+import { Chess, Square } from "chess.js";
+import { useNavigate, useParams } from "react-router-dom";
+import { apiClient, getApiErrorCode } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
-import { AnimatedPage } from "../components/AnimatedPage";
-import { ChessBoard } from "../components/ChessBoard";
-import { PageHeader } from "../components/PageHeader";
-import { BoardSquare, pieceMapFromFen, START_FEN } from "../chess/board";
+import { BoardSquare, START_FEN } from "../chess/board";
+import { GameSyncSnapshot, LiveStateSnapshot, mergeMoves, parseGameSync, parseLiveState } from "../chess/live";
 import {
   extractChatMessages,
   extractGame,
-  extractLastMove,
   extractMoves,
   extractProfile,
   formatGameResultForViewer,
   formatTimeControl,
   getPlayerSide,
   getUserLabel,
+  normalizeTimeControlForRequest,
+  normalizeMove,
 } from "../chess/normalize";
+import { ChessBoard } from "../components/ChessBoard";
 import { getErrorMessage } from "../utils/error";
 
 interface PendingPromotion {
@@ -44,82 +58,679 @@ interface PendingPromotion {
   to: BoardSquare;
 }
 
-function moveColorForSide(side: "white" | "black" | null) {
-  if (side === "white") return "w";
-  if (side === "black") return "b";
+function formatClock(milliseconds: number | null) {
+  if (milliseconds === null) return "--:--";
+  const safeMs = Math.max(0, milliseconds);
+  const totalSeconds = Math.floor(safeMs / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (safeMs < 10_000) {
+    const tenths = Math.floor((safeMs % 1000) / 100);
+    return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${tenths}`;
+  }
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function getKingSquareInCheck(chess: Chess): BoardSquare | null {
+  if (!chess.isCheck()) return null;
+  const checkedColor = chess.turn();
+  const board = chess.board();
+  for (let rank = 0; rank < board.length; rank += 1) {
+    for (let file = 0; file < board[rank].length; file += 1) {
+      const piece = board[rank][file];
+      if (!piece || piece.type !== "k" || piece.color !== checkedColor) continue;
+      const square = `${String.fromCharCode(97 + file)}${8 - rank}` as BoardSquare;
+      return square;
+    }
+  }
   return null;
+}
+
+function timeControlFromGame(timeControl: string | null, incrementMs: number | null) {
+  if (timeControl) return formatTimeControl(timeControl);
+  if (incrementMs === null) return "Live";
+  return `+${Math.floor(incrementMs / 1000)}`;
+}
+
+function normalizeSyncState(payload: unknown): GameSyncSnapshot | null {
+  try {
+    return parseGameSync(payload);
+  } catch {
+    return null;
+  }
+}
+
+function normalizeState(payload: unknown): LiveStateSnapshot | null {
+  try {
+    return parseLiveState(payload);
+  } catch {
+    return null;
+  }
+}
+
+function ClockBanner({
+  label,
+  rating,
+  avatarUrl,
+  isActive,
+  isYou,
+  time,
+}: {
+  label: string;
+  rating: number | null;
+  avatarUrl: string | null;
+  isActive: boolean;
+  isYou: boolean;
+  time: string;
+}) {
+  return (
+    <Card
+      sx={{
+        borderRadius: 1.5,
+        border: "1px solid",
+        borderColor: isActive ? "success.main" : "divider",
+        boxShadow: isActive ? "0 0 0 1px rgba(92, 215, 137, 0.35)" : "none",
+      }}
+    >
+      <Stack direction="row" justifyContent="space-between" alignItems="center" px={1.5} py={1.1}>
+        <Stack direction="row" spacing={1} alignItems="center" minWidth={0}>
+          <Avatar src={avatarUrl ?? undefined} sx={{ width: 30, height: 30, bgcolor: "primary.main" }}>
+            {label.slice(0, 1).toUpperCase()}
+          </Avatar>
+          <Stack minWidth={0}>
+            <Typography fontWeight={700} noWrap>
+              {label}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              {rating ?? "--"}
+              {isYou ? " • You" : ""}
+            </Typography>
+          </Stack>
+        </Stack>
+        <Chip
+          label={time}
+          color={isActive ? "success" : "default"}
+          sx={{ fontWeight: 700, minWidth: 90, justifyContent: "center" }}
+        />
+      </Stack>
+    </Card>
+  );
+}
+
+type OutcomeKind = "win" | "loss" | "draw";
+
+interface OutcomeSnapshot {
+  kind: OutcomeKind;
+  title: string;
+  subtitle: string;
+  reason: "result" | "checkmate" | "timeout" | "draw";
+}
+
+function resultWinnerSide(result: string | null): "white" | "black" | null {
+  if (!result) return null;
+  if (result === "white_win") return "white";
+  if (result === "black_win") return "black";
+  return null;
+}
+
+function parseTimeoutSide(
+  timeoutBy: string | null,
+  whiteId: string | null,
+  blackId: string | null,
+): "white" | "black" | null {
+  const text = timeoutBy?.trim().toLowerCase();
+  if (!text) return null;
+  if (text === "w" || text === "white" || (whiteId && text === whiteId.toLowerCase())) return "white";
+  if (text === "b" || text === "black" || (blackId && text === blackId.toLowerCase())) return "black";
+  return null;
+}
+
+function isTerminalStatus(status: string | null | undefined) {
+  return status === "finished" || status === "aborted";
+}
+
+function getActionErrorMessage(error: unknown) {
+  const code = getApiErrorCode(error);
+  if (!code) return getErrorMessage(error);
+
+  if (code === "wrong_turn") return "It is not your turn.";
+  if (code === "invalid_move") return "That move is not legal.";
+  if (code === "time_expired") return "Move rejected because time has expired.";
+  if (code === "invalid_game_state") return "This game is no longer in an active state.";
+  if (code === "not_a_participant") return "You are not a participant in this game.";
+  if (code === "game_not_found") return "Game not found.";
+  return getErrorMessage(error);
+}
+
+function resolveComponent(
+  candidate: unknown,
+  fallback: (props: Record<string, unknown>) => ReactNode | null,
+) {
+  if (typeof candidate === "function") {
+    return candidate as (props: Record<string, unknown>) => ReactNode;
+  }
+  if (candidate && typeof candidate === "object") {
+    const marker = (candidate as { $$typeof?: unknown }).$$typeof;
+    if (typeof marker === "symbol") {
+      return candidate as (props: Record<string, unknown>) => ReactNode;
+    }
+  }
+  return fallback;
+}
+
+function renderOptionalIcon(candidate: unknown) {
+  const IconComponent = resolveComponent(candidate, () => null);
+  return createElement(IconComponent);
 }
 
 export function GameDetailPage() {
   const params = useParams();
   const gameId = params.gameId ?? "";
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { fetchMe, user } = useAuth();
+  const GridLayout = resolveComponent(Grid, (props) => <Box {...props} />);
 
   const [selectedSquare, setSelectedSquare] = useState<BoardSquare | null>(null);
-  const [manualMove, setManualMove] = useState("");
-  const [chatMessage, setChatMessage] = useState("");
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(null);
+  const [chatMessage, setChatMessage] = useState("");
+  const [flipBoard, setFlipBoard] = useState(false);
+  const [liveState, setLiveState] = useState<LiveStateSnapshot | null>(null);
+  const [moves, setMoves] = useState<ReturnType<typeof extractMoves>>([]);
+  const [clockTick, setClockTick] = useState(Date.now());
+  const [clockAnchor, setClockAnchor] = useState(Date.now());
+  const [gameOverDialogOpen, setGameOverDialogOpen] = useState(false);
+  const shownOutcomeRef = useRef<string | null>(null);
+  const syncPlyRef = useRef(0);
 
   const meQuery = useQuery({
     queryKey: ["play", "me"],
     queryFn: fetchMe,
   });
 
+  const stateQuery = useQuery({
+    queryKey: ["play", "state", gameId],
+    queryFn: () => apiClient.getGameState(gameId),
+    enabled: Boolean(gameId),
+    refetchInterval: (query) => {
+      const parsed = normalizeState(query.state.data);
+      if (isTerminalStatus(parsed?.game?.status)) {
+        return false;
+      }
+      return 30_000;
+    },
+  });
+
   const gameQuery = useQuery({
     queryKey: ["play", "game", gameId],
     queryFn: () => apiClient.getGame(gameId),
     enabled: Boolean(gameId),
-    refetchInterval: (query) => {
-      const game = extractGame(query.state.data);
-      return game?.status === "active" ? 2500 : false;
-    },
   });
 
   const movesQuery = useQuery({
     queryKey: ["play", "moves", gameId],
     queryFn: () => apiClient.listMoves(gameId),
     enabled: Boolean(gameId),
-    refetchInterval: 2500,
   });
 
   const chatQuery = useQuery({
     queryKey: ["play", "chat", gameId],
-    queryFn: () => apiClient.listChat(gameId, { limit: 60, offset: 0 }),
+    queryFn: () => apiClient.listChat(gameId, { limit: 100, offset: 0 }),
     enabled: Boolean(gameId),
-    refetchInterval: 3500,
+    refetchInterval: 12000,
   });
+
+  const profile = useMemo(() => extractProfile(meQuery.data ?? user), [meQuery.data, user]);
+  const fallbackGame = useMemo(() => extractGame(gameQuery.data), [gameQuery.data]);
+  const game = liveState?.game ?? fallbackGame;
+
+  const side = useMemo(() => {
+    if (liveState?.myColor) return liveState.myColor;
+    if (!game) return null;
+    return getPlayerSide(game, profile.id);
+  }, [game, liveState?.myColor, profile.id]);
+
+  const whiteId = game?.white.id ?? null;
+  const blackId = game?.black.id ?? null;
+
+  const whiteUserQuery = useQuery({
+    queryKey: ["play", "user", whiteId],
+    queryFn: () => apiClient.getUser(whiteId as string),
+    enabled: Boolean(whiteId && whiteId !== profile.id),
+    staleTime: 120_000,
+  });
+
+  const blackUserQuery = useQuery({
+    queryKey: ["play", "user", blackId],
+    queryFn: () => apiClient.getUser(blackId as string),
+    enabled: Boolean(blackId && blackId !== profile.id),
+    staleTime: 120_000,
+  });
+
+  const whiteProfile = useMemo(
+    () => (whiteId && whiteId === profile.id ? profile : extractProfile(whiteUserQuery.data)),
+    [profile, whiteId, whiteUserQuery.data],
+  );
+  const blackProfile = useMemo(
+    () => (blackId && blackId === profile.id ? profile : extractProfile(blackUserQuery.data)),
+    [blackId, blackUserQuery.data, profile],
+  );
+
+  useEffect(() => {
+    const parsed = normalizeState(stateQuery.data);
+    if (!parsed) return;
+    setLiveState(parsed);
+    setClockAnchor(Date.now());
+    const lastMoveFromState = parsed.lastMove;
+    if (lastMoveFromState) {
+      setMoves((current) => mergeMoves(current, [lastMoveFromState]));
+      syncPlyRef.current = Math.max(syncPlyRef.current, lastMoveFromState.ply);
+    }
+  }, [stateQuery.data]);
+
+  useEffect(() => {
+    const baseMoves = extractMoves(movesQuery.data);
+    if (baseMoves.length === 0) return;
+    setMoves((current) => mergeMoves(current, baseMoves));
+    syncPlyRef.current = Math.max(syncPlyRef.current, baseMoves[baseMoves.length - 1].ply);
+  }, [movesQuery.data]);
+
+  const shouldPollSync = Boolean(gameId) && !isTerminalStatus(game?.status);
+
+  useEffect(() => {
+    if (!gameId || !shouldPollSync) return;
+    let cancelled = false;
+
+    async function pollSync() {
+      while (!cancelled) {
+        try {
+          const payload = await apiClient.syncGame(gameId, {
+            since_ply: syncPlyRef.current,
+            wait_ms: 12000,
+          });
+          if (cancelled) return;
+
+          const parsed = normalizeSyncState(payload);
+          if (!parsed) {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            continue;
+          }
+
+          if (parsed.state) {
+            setLiveState(parsed.state);
+            setClockAnchor(Date.now());
+          }
+
+          if (parsed.hasUpdates && parsed.moves.length > 0) {
+            setMoves((current) => mergeMoves(current, parsed.moves));
+          }
+
+          syncPlyRef.current = Math.max(syncPlyRef.current, parsed.latestPly);
+
+          if (isTerminalStatus(parsed.state?.game?.status)) {
+            void queryClient.invalidateQueries({ queryKey: ["layout", "active-game-redirect"] });
+            void queryClient.invalidateQueries({ queryKey: ["home", "games", "current"] });
+            void queryClient.invalidateQueries({ queryKey: ["queue", "current-game"] });
+            void queryClient.invalidateQueries({ queryKey: ["history"] });
+            return;
+          }
+
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        } catch {
+          if (cancelled) return;
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+        }
+      }
+    }
+
+    void pollSync();
+    return () => {
+      cancelled = true;
+    };
+  }, [gameId, queryClient, shouldPollSync]);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setClockTick(Date.now()), 100);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const turn = liveState?.turn ?? game?.turn ?? null;
+  const isGameActive = game?.status === "active";
+  const isMyTurn = liveState?.isMyTurn ?? Boolean(side && turn && ((side === "white" && turn === "w") || (side === "black" && turn === "b")));
+  const canMove = Boolean(game && side && isGameActive && isMyTurn);
+
+  const boardOrientation = useMemo(() => {
+    const base = side === "black" ? "black" : "white";
+    if (!flipBoard) return base;
+    return base === "white" ? "black" : "white";
+  }, [flipBoard, side]);
+
+  const lastMove = useMemo(() => {
+    const latest = moves[moves.length - 1];
+    if (latest?.from && latest?.to) {
+      return { from: latest.from, to: latest.to };
+    }
+    if (liveState?.lastMove?.from && liveState?.lastMove?.to) {
+      return { from: liveState.lastMove.from, to: liveState.lastMove.to };
+    }
+    return null;
+  }, [liveState?.lastMove?.from, liveState?.lastMove?.to, moves]);
+
+  const boardFen = useMemo(() => {
+    const moveFen = moves[moves.length - 1]?.fen;
+    const liveFen = liveState?.lastMove?.fen ?? liveState?.game?.fen;
+    const gameFen = game?.fen;
+    return moveFen ?? liveFen ?? gameFen ?? START_FEN;
+  }, [game?.fen, liveState?.game?.fen, liveState?.lastMove?.fen, moves]);
+
+  const chess = useMemo(() => {
+    const instance = new Chess();
+    try {
+      instance.load(boardFen);
+    } catch {
+      instance.reset();
+    }
+    return instance;
+  }, [boardFen]);
+
+  const renderedFen = useMemo(() => {
+    try {
+      return chess.fen();
+    } catch {
+      return START_FEN;
+    }
+  }, [chess]);
+
+  const checkedSquare = useMemo(() => getKingSquareInCheck(chess), [chess]);
+
+  const legalTargets = useMemo(() => {
+    if (!selectedSquare || !canMove) return [];
+    try {
+      return chess
+        .moves({ square: selectedSquare as Square, verbose: true })
+        .map((move) => move.to as BoardSquare);
+    } catch {
+      return [];
+    }
+  }, [canMove, chess, selectedSquare]);
+
+  const whiteActive = turn === "w" && isGameActive;
+  const blackActive = turn === "b" && isGameActive;
+
+  const whiteClockBase = liveState?.whiteTimeLeftMs ?? game?.whiteTimeLeftMs ?? null;
+  const blackClockBase = liveState?.blackTimeLeftMs ?? game?.blackTimeLeftMs ?? null;
+
+  const whiteClock = useMemo(() => {
+    if (whiteClockBase === null) return null;
+    if (!whiteActive) return whiteClockBase;
+    return Math.max(0, whiteClockBase - (clockTick - clockAnchor));
+  }, [clockAnchor, clockTick, whiteActive, whiteClockBase]);
+
+  const blackClock = useMemo(() => {
+    if (blackClockBase === null) return null;
+    if (!blackActive) return blackClockBase;
+    return Math.max(0, blackClockBase - (clockTick - clockAnchor));
+  }, [blackActive, blackClockBase, clockAnchor, clockTick]);
+
+  const timeoutLoserSide = useMemo(() => {
+    const fromServer = parseTimeoutSide(liveState?.timeoutBy ?? null, whiteId, blackId);
+    if (fromServer) return fromServer;
+    if (isGameActive && whiteClock !== null && whiteClock <= 0) return "white";
+    if (isGameActive && blackClock !== null && blackClock <= 0) return "black";
+    return null;
+  }, [blackClock, blackId, isGameActive, liveState?.timeoutBy, whiteClock, whiteId]);
+
+  const checkmateLoserSide = useMemo(() => {
+    if (!chess.isCheckmate()) return null;
+    return chess.turn() === "w" ? "white" : "black";
+  }, [chess]);
+
+  const derivedOutcome = useMemo<OutcomeSnapshot | null>(() => {
+    const explicitWinner = resultWinnerSide(game?.result ?? null);
+    if (explicitWinner) {
+      if (!side) {
+        return {
+          kind: "draw",
+          title: explicitWinner === "white" ? "White Wins" : "Black Wins",
+          subtitle: "Game finished.",
+          reason: "result",
+        };
+      }
+      const isWinner =
+        (explicitWinner === "white" && side === "white") ||
+        (explicitWinner === "black" && side === "black");
+      return {
+        kind: isWinner ? "win" : "loss",
+        title: isWinner ? "You Win" : "You Lose",
+        subtitle: "Game finished.",
+        reason: "result",
+      };
+    }
+
+    if (game?.result === "draw" || chess.isStalemate() || chess.isDraw()) {
+      return {
+        kind: "draw",
+        title: "Draw",
+        subtitle: chess.isStalemate() ? "Stalemate." : "Game drawn.",
+        reason: "draw",
+      };
+    }
+
+    if (timeoutLoserSide) {
+      if (!side) {
+        const winnerLabel = timeoutLoserSide === "white" ? "Black Wins" : "White Wins";
+        return {
+          kind: "draw",
+          title: winnerLabel,
+          subtitle: "Opponent flagged on time.",
+          reason: "timeout",
+        };
+      }
+      const youLost =
+        (timeoutLoserSide === "white" && side === "white") ||
+        (timeoutLoserSide === "black" && side === "black");
+      return {
+        kind: youLost ? "loss" : "win",
+        title: youLost ? "You Lose" : "You Win",
+        subtitle: "Time ran out.",
+        reason: "timeout",
+      };
+    }
+
+    if (checkmateLoserSide) {
+      if (!side) {
+        const winnerLabel = checkmateLoserSide === "white" ? "Black Wins" : "White Wins";
+        return {
+          kind: "draw",
+          title: winnerLabel,
+          subtitle: "Checkmate.",
+          reason: "checkmate",
+        };
+      }
+      const youLost =
+        (checkmateLoserSide === "white" && side === "white") ||
+        (checkmateLoserSide === "black" && side === "black");
+      return {
+        kind: youLost ? "loss" : "win",
+        title: youLost ? "You Lose" : "You Win",
+        subtitle: "Checkmate.",
+        reason: "checkmate",
+      };
+    }
+
+    return null;
+  }, [checkmateLoserSide, chess, game?.result, side, timeoutLoserSide]);
+
+  const isGameOver = !isGameActive || Boolean(derivedOutcome);
+  const canMoveNow = canMove && !isGameOver;
+  const gameOutcomeKey = derivedOutcome
+    ? `${gameId}:${derivedOutcome.kind}:${derivedOutcome.reason}:${game?.result ?? "none"}:${moves.length}`
+    : null;
+
+  useEffect(() => {
+    if (!gameOutcomeKey || !derivedOutcome) return;
+    if (shownOutcomeRef.current === gameOutcomeKey) return;
+    shownOutcomeRef.current = gameOutcomeKey;
+    setGameOverDialogOpen(true);
+  }, [derivedOutcome, gameOutcomeKey]);
+
+  useEffect(() => {
+    if (!isTerminalStatus(game?.status)) return;
+    void queryClient.invalidateQueries({ queryKey: ["layout", "active-game-redirect"] });
+    void queryClient.invalidateQueries({ queryKey: ["home", "games", "current"] });
+    void queryClient.invalidateQueries({ queryKey: ["queue", "current-game"] });
+    void queryClient.invalidateQueries({ queryKey: ["history"] });
+  }, [game?.status, queryClient]);
+
+  useEffect(() => {
+    if (isGameOver) {
+      setSelectedSquare(null);
+    }
+  }, [isGameOver]);
+
+  const whiteLabel = getUserLabel({
+    id: whiteId ?? game?.white.id ?? null,
+    displayName: whiteProfile.displayName ?? game?.white.displayName ?? null,
+    username: whiteProfile.username ?? game?.white.username ?? null,
+  });
+  const blackLabel = getUserLabel({
+    id: blackId ?? game?.black.id ?? null,
+    displayName: blackProfile.displayName ?? game?.black.displayName ?? null,
+    username: blackProfile.username ?? game?.black.username ?? null,
+  });
+
+  const topSeat = side === "black"
+    ? {
+        color: "white" as const,
+        label: whiteLabel,
+        rating: game?.white.rating ?? whiteProfile.rating ?? null,
+        avatar: whiteProfile.avatarUrl ?? game?.white.avatarUrl ?? null,
+        clock: formatClock(whiteClock),
+        active: whiteActive,
+        isYou: Boolean(profile.id && whiteId === profile.id),
+      }
+    : {
+        color: "black" as const,
+        label: blackLabel,
+        rating: game?.black.rating ?? blackProfile.rating ?? null,
+        avatar: blackProfile.avatarUrl ?? game?.black.avatarUrl ?? null,
+        clock: formatClock(blackClock),
+        active: blackActive,
+        isYou: Boolean(profile.id && blackId === profile.id),
+      };
+
+  const bottomSeat = side === "black"
+    ? {
+        color: "black" as const,
+        label: blackLabel,
+        rating: game?.black.rating ?? blackProfile.rating ?? null,
+        avatar: blackProfile.avatarUrl ?? game?.black.avatarUrl ?? null,
+        clock: formatClock(blackClock),
+        active: blackActive,
+        isYou: Boolean(profile.id && blackId === profile.id),
+      }
+    : {
+        color: "white" as const,
+        label: whiteLabel,
+        rating: game?.white.rating ?? whiteProfile.rating ?? null,
+        avatar: whiteProfile.avatarUrl ?? game?.white.avatarUrl ?? null,
+        clock: formatClock(whiteClock),
+        active: whiteActive,
+        isYou: Boolean(profile.id && whiteId === profile.id),
+      };
+
+  const moveRows = useMemo(() => {
+    const rows: Array<{ ply: number; white: string; black: string }> = [];
+    const sorted = [...moves].sort((a, b) => a.ply - b.ply);
+    for (let index = 0; index < sorted.length; index += 2) {
+      rows.push({
+        ply: Math.floor(index / 2) + 1,
+        white: sorted[index]?.notation ?? "",
+        black: sorted[index + 1]?.notation ?? "",
+      });
+    }
+    return rows;
+  }, [moves]);
+
+  const totalMoves = moves.length;
+  const gameStartedAt = game?.createdAt ?? null;
+  const gameEndedAt = game?.updatedAt ?? null;
+  const gameDurationSeconds = useMemo(() => {
+    if (!gameStartedAt || !gameEndedAt) return null;
+    const start = new Date(gameStartedAt).getTime();
+    const end = new Date(gameEndedAt).getTime();
+    if (Number.isNaN(start) || Number.isNaN(end) || end < start) return null;
+    return Math.floor((end - start) / 1000);
+  }, [gameEndedAt, gameStartedAt]);
+
+  const opponentId = useMemo(() => {
+    if (!game || !profile.id) return null;
+    if (game.white.id === profile.id) return game.black.id;
+    if (game.black.id === profile.id) return game.white.id;
+    return game.black.id ?? game.white.id;
+  }, [game, profile.id]);
+
+  const chatMessages = useMemo(
+    () => extractChatMessages(chatQuery.data, profile.id),
+    [chatQuery.data, profile.id],
+  );
 
   const moveMutation = useMutation({
     mutationFn: (move: string) => apiClient.makeMove(gameId, { move }),
-    onSuccess: () => {
+    onSuccess: (payload) => {
+      const maybeMove = normalizeMove(payload, moves.length);
+      setMoves((current) => mergeMoves(current, [maybeMove]));
+      syncPlyRef.current = Math.max(syncPlyRef.current, maybeMove.ply);
       setSelectedSquare(null);
-      setManualMove("");
-      queryClient.invalidateQueries({ queryKey: ["play", "game", gameId] });
-      queryClient.invalidateQueries({ queryKey: ["play", "moves", gameId] });
-      queryClient.invalidateQueries({ queryKey: ["history"] });
-      queryClient.invalidateQueries({ queryKey: ["home"] });
+      setPendingPromotion(null);
+      void stateQuery.refetch();
+      queryClient.invalidateQueries({ queryKey: ["play", "chat", gameId] });
     },
   });
 
-  const finishMutation = useMutation({
-    mutationFn: (result: "white_win" | "black_win" | "draw") =>
-      apiClient.finishGame(gameId, {
-        result,
-      }),
+  const resignMutation = useMutation({
+    mutationFn: () => apiClient.resignGame(gameId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["play", "game", gameId] });
+      void stateQuery.refetch();
+      void gameQuery.refetch();
       queryClient.invalidateQueries({ queryKey: ["history"] });
-      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+  });
+
+  const drawMutation = useMutation({
+    mutationFn: () => apiClient.finishGame(gameId, { result: "draw" }),
+    onSuccess: () => {
+      void stateQuery.refetch();
+      void gameQuery.refetch();
     },
   });
 
   const abortMutation = useMutation({
     mutationFn: () => apiClient.abortGame(gameId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["play", "game", gameId] });
-      queryClient.invalidateQueries({ queryKey: ["history"] });
-      queryClient.invalidateQueries({ queryKey: ["home"] });
+      void stateQuery.refetch();
+      void gameQuery.refetch();
+    },
+  });
+
+  const rematchMutation = useMutation({
+    mutationFn: async () => {
+      if (!game || !opponentId) {
+        throw new Error("Rematch is not available for this game.");
+      }
+      const payload = await apiClient.createGame({
+        opponent_id: opponentId,
+        time_control: normalizeTimeControlForRequest(game.timeControl) ?? "blitz_5_0",
+        is_rated: game.isRated,
+      });
+      return extractGame(payload);
+    },
+    onSuccess: (nextGame) => {
+      if (nextGame?.id) {
+        navigate(`/play/${encodeURIComponent(nextGame.id)}`);
+      } else {
+        navigate("/queue");
+      }
     },
   });
 
@@ -127,72 +738,69 @@ export function GameDetailPage() {
     mutationFn: (message: string) => apiClient.sendChat(gameId, { message }),
     onSuccess: () => {
       setChatMessage("");
-      queryClient.invalidateQueries({ queryKey: ["play", "chat", gameId] });
+      void chatQuery.refetch();
     },
   });
 
-  const profile = useMemo(
-    () => extractProfile(meQuery.data ?? user),
-    [meQuery.data, user],
-  );
-  const game = useMemo(() => extractGame(gameQuery.data), [gameQuery.data]);
-  const moves = useMemo(() => extractMoves(movesQuery.data), [movesQuery.data]);
-  const lastMove = useMemo(() => extractLastMove(moves), [moves]);
-
-  const boardFen = useMemo(() => {
-    const latestMoveFen = moves[moves.length - 1]?.fen;
-    return latestMoveFen ?? game?.fen ?? START_FEN;
-  }, [game?.fen, moves]);
-
-  const pieceMap = useMemo(() => pieceMapFromFen(boardFen), [boardFen]);
-  const chatMessages = useMemo(
-    () => extractChatMessages(chatQuery.data, profile.id),
-    [chatQuery.data, profile.id],
-  );
-
-  const side = useMemo(() => (game ? getPlayerSide(game, profile.id) : null), [game, profile.id]);
-  const myTurnColor = moveColorForSide(side);
-  const isMyTurn = myTurnColor ? game?.turn === myTurnColor : true;
-  const isGameActive = game?.status === "active";
-  const canMove = Boolean(game && isGameActive && isMyTurn);
-  const orientation = side === "black" ? "black" : "white";
-
   useEffect(() => {
-    if (!game?.id) return;
-    localStorage.setItem("neural_knight_active_game", game.id);
-  }, [game?.id]);
-
-  const moveRows = useMemo(() => {
-    const rows: Array<{ moveNumber: number; white: string; black: string }> = [];
-    for (let index = 0; index < moves.length; index += 2) {
-      rows.push({
-        moveNumber: Math.floor(index / 2) + 1,
-        white: moves[index]?.notation ?? "",
-        black: moves[index + 1]?.notation ?? "",
-      });
+    if (!moveMutation.isError) return;
+    const code = getApiErrorCode(moveMutation.error);
+    if (!code) return;
+    if (code === "wrong_turn" || code === "time_expired" || code === "invalid_game_state") {
+      void stateQuery.refetch();
+      void gameQuery.refetch();
+      void movesQuery.refetch();
     }
-    return rows;
-  }, [moves]);
+  }, [
+    gameQuery,
+    moveMutation.error,
+    moveMutation.isError,
+    movesQuery,
+    stateQuery,
+  ]);
 
   const submitMove = (move: string) => {
     const trimmed = move.trim().toLowerCase();
-    if (!trimmed || !gameId) return;
+    if (!trimmed || !gameId || moveMutation.isPending) return;
     moveMutation.mutate(trimmed);
   };
 
-  const handleBoardClick = (square: BoardSquare) => {
-    if (!game || !canMove) return;
+  const tryMove = (from: BoardSquare, to: BoardSquare, promotion?: "q" | "r" | "b" | "n") => {
+    if (!canMoveNow) return false;
 
-    const clickedPiece = pieceMap.get(square);
+    let candidates: ReturnType<Chess["moves"]> = [];
+    try {
+      candidates = chess.moves({ square: from as Square, verbose: true });
+    } catch {
+      return false;
+    }
+
+    const matching = candidates.filter((move) => move.to === to);
+    if (matching.length === 0) return false;
+
+    if (matching.some((move) => move.promotion) && !promotion) {
+      setPendingPromotion({ from, to });
+      return false;
+    }
+
+    const targetMove = promotion
+      ? matching.find((move) => move.promotion === promotion)
+      : matching[0];
+
+    if (!targetMove) return false;
+
+    submitMove(`${from}${to}${targetMove.promotion ?? ""}`);
+    return true;
+  };
+
+  const handleSquareClick = (square: BoardSquare) => {
+    if (!canMoveNow) return;
 
     if (!selectedSquare) {
-      if (!clickedPiece) return;
-
-      if (side) {
-        const expectedColor = side === "white" ? "w" : "b";
-        if (clickedPiece.color !== expectedColor) return;
-      }
-
+      const piece = chess.get(square as Square);
+      if (!piece) return;
+      if (side === "white" && piece.color !== "w") return;
+      if (side === "black" && piece.color !== "b") return;
       setSelectedSquare(square);
       return;
     }
@@ -202,324 +810,465 @@ export function GameDetailPage() {
       return;
     }
 
-    const sourcePiece = pieceMap.get(selectedSquare);
-    if (!sourcePiece) {
-      setSelectedSquare(null);
-      return;
-    }
-
-    if (clickedPiece && clickedPiece.color === sourcePiece.color) {
+    const selectedPiece = chess.get(selectedSquare as Square);
+    const clickedPiece = chess.get(square as Square);
+    if (selectedPiece && clickedPiece && selectedPiece.color === clickedPiece.color) {
       setSelectedSquare(square);
       return;
     }
 
-    const rank = square[1];
-    const promotionRequired =
-      sourcePiece.role === "p" &&
-      ((sourcePiece.color === "w" && rank === "8") ||
-        (sourcePiece.color === "b" && rank === "1"));
-
-    if (promotionRequired) {
-      setPendingPromotion({ from: selectedSquare, to: square });
-      return;
+    const moved = tryMove(selectedSquare, square);
+    if (moved) {
+      setSelectedSquare(null);
     }
-
-    submitMove(`${selectedSquare}${square}`);
   };
 
-  const handleManualMove = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    submitMove(manualMove);
+  const handlePieceDrop = (from: BoardSquare, to: BoardSquare) => {
+    setSelectedSquare(null);
+    return tryMove(from, to);
   };
 
   const handleSendChat = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const message = chatMessage.trim();
-    if (!message) return;
-    sendChatMutation.mutate(message);
+    const text = chatMessage.trim();
+    if (!text) return;
+    sendChatMutation.mutate(text);
   };
 
-  const handleResign = () => {
-    if (!game) return;
-    const result =
-      side === "white"
-        ? "black_win"
-        : side === "black"
-          ? "white_win"
-          : game.turn === "w"
-            ? "black_win"
-            : "white_win";
-    finishMutation.mutate(result);
-  };
+  const actionError =
+    moveMutation.error ?? resignMutation.error ?? drawMutation.error ?? abortMutation.error ?? null;
 
-  const handleDraw = () => {
-    finishMutation.mutate("draw");
-  };
-
-  const isLoading = gameQuery.isLoading || movesQuery.isLoading;
-  const opponentLabel =
-    game && side
-      ? side === "white"
-        ? getUserLabel(game.black)
-        : getUserLabel(game.white)
-      : game
-        ? `${getUserLabel(game.white)} vs ${getUserLabel(game.black)}`
-        : "Opponent";
+  if (!gameId) {
+    return (
+      <Box sx={{ p: 2 }}>
+        <Alert severity="warning">Missing game ID.</Alert>
+      </Box>
+    );
+  }
 
   return (
-    <AnimatedPage>
-      <PageHeader
-        title={game ? `Game vs ${opponentLabel}` : "Live Game"}
-        description="Play on the board directly. Moves and game state sync automatically through the API."
-        action={
-          <Stack direction="row" spacing={1}>
-            <Button component={RouterLink} to="/history" variant="outlined">
-              History
-            </Button>
-            <Button component={RouterLink} to="/queue" variant="contained" startIcon={<FlagRoundedIcon />}>
-              Queue
-            </Button>
-          </Stack>
-        }
-      />
-
-      {gameQuery.isError ? (
-        <Alert severity="error" sx={{ mb: 2.5 }}>
-          {getErrorMessage(gameQuery.error)}
+    <Box
+      sx={{
+        height: "100%",
+        width: "100%",
+        overflow: "hidden",
+        px: { xs: 1, md: 1.5 },
+        py: { xs: 1, md: 1.2 },
+      }}
+    >
+      {stateQuery.isError || gameQuery.isError ? (
+        <Alert severity="error" sx={{ mb: 1 }}>
+          {getErrorMessage(stateQuery.error ?? gameQuery.error)}
         </Alert>
       ) : null}
 
-      {!gameId ? (
-        <Alert severity="warning">No game ID provided.</Alert>
-      ) : (
-        <Grid container spacing={2.5}>
-          <Grid size={{ xs: 12, xl: 8 }}>
-            <Card>
-              <CardContent>
-                <Stack spacing={2}>
-                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                    <Chip label={game ? formatTimeControl(game.timeControl) : "Loading"} />
-                    {game ? <Chip label={game.isRated ? "Rated" : "Casual"} /> : null}
-                    {game ? <Chip label={game.status} color={isGameActive ? "success" : "default"} /> : null}
-                    {game ? <Chip label={formatGameResultForViewer(game, profile.id)} /> : null}
-                    {isGameActive ? (
-                      <Chip
-                        label={isMyTurn ? "Your turn" : "Opponent turn"}
-                        color={isMyTurn ? "primary" : "default"}
-                      />
-                    ) : null}
-                  </Stack>
-
-                  {isLoading ? (
-                    <Typography color="text.secondary">Loading board...</Typography>
-                  ) : (
-                    <ChessBoard
-                      fen={boardFen}
-                      orientation={orientation}
-                      selectedSquare={selectedSquare}
-                      highlightedSquares={selectedSquare ? [selectedSquare] : []}
-                      lastMove={lastMove}
-                      disabled={!canMove || moveMutation.isPending}
-                      onSquareClick={handleBoardClick}
-                    />
-                  )}
-
-                  <Stack direction={{ xs: "column", sm: "row" }} spacing={1.2}>
-                    <Button
-                      variant="outlined"
-                      disabled={!isGameActive || abortMutation.isPending}
-                      onClick={() => abortMutation.mutate()}
-                    >
-                      Abort Game
-                    </Button>
-                    <Button
-                      variant="outlined"
-                      color="warning"
-                      disabled={!isGameActive || finishMutation.isPending}
-                      onClick={handleResign}
-                    >
-                      Resign
-                    </Button>
-                    <Button
-                      variant="outlined"
-                      color="secondary"
-                      disabled={!isGameActive || finishMutation.isPending}
-                      onClick={handleDraw}
-                    >
-                      Claim Draw
-                    </Button>
-                  </Stack>
-
-                  {moveMutation.isError ? (
-                    <Alert severity="error">{getErrorMessage(moveMutation.error)}</Alert>
-                  ) : null}
-                  {finishMutation.isError ? (
-                    <Alert severity="error">{getErrorMessage(finishMutation.error)}</Alert>
-                  ) : null}
-                  {abortMutation.isError ? (
-                    <Alert severity="error">{getErrorMessage(abortMutation.error)}</Alert>
-                  ) : null}
+      <GridLayout container spacing={1.1} sx={{ height: "100%", flexWrap: "nowrap" }}>
+        <GridLayout
+          size={2}
+          sx={{
+            minWidth: 190,
+            maxWidth: 222,
+            display: { xs: "none", lg: "block" },
+            height: "100%",
+            overflow: "auto",
+            pr: 0.6,
+          }}
+        >
+          <Stack spacing={1}>
+            <Card sx={{ borderRadius: 1.5, p: 1.2 }}>
+              <Stack spacing={1.1}>
+                <Typography variant="subtitle2" fontWeight={700}>
+                  Game
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {timeControlFromGame(game?.timeControl ?? null, game?.incrementMs ?? null)}
+                </Typography>
+                <Stack direction="row" spacing={0.8} flexWrap="wrap" useFlexGap>
+                  {game ? <Chip size="small" label={game.isRated ? "Rated" : "Casual"} /> : null}
+                  {game ? <Chip size="small" label={game.status} /> : null}
+                  {game ? <Chip size="small" label={formatGameResultForViewer(game, profile.id)} /> : null}
                 </Stack>
-              </CardContent>
+              </Stack>
             </Card>
-          </Grid>
 
-          <Grid size={{ xs: 12, xl: 4 }}>
-            <Stack spacing={2.5}>
-              <Card>
-                <CardContent>
-                  <Stack spacing={1.5}>
-                    <Typography variant="h6">Move Input</Typography>
-                    <Typography color="text.secondary">
-                      Click source square then destination, or enter SAN/UCI manually.
+            <Card sx={{ borderRadius: 1.5, p: 1.2 }}>
+              <Stack spacing={1}>
+                <Typography variant="subtitle2" fontWeight={700}>
+                  Actions
+                </Typography>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => setFlipBoard((v) => !v)}
+                  startIcon={renderOptionalIcon(CompareArrowsRoundedIcon)}
+                >
+                  Flip Board
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => abortMutation.mutate()}
+                  disabled={!isGameActive || abortMutation.isPending || isGameOver}
+                  startIcon={renderOptionalIcon(FlagRoundedIcon)}
+                >
+                  Abort
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="warning"
+                  onClick={() => drawMutation.mutate()}
+                  disabled={!isGameActive || drawMutation.isPending || isGameOver}
+                  startIcon={renderOptionalIcon(HandshakeRoundedIcon)}
+                >
+                  Offer Draw
+                </Button>
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="error"
+                  onClick={() => resignMutation.mutate()}
+                  disabled={!isGameActive || resignMutation.isPending || isGameOver}
+                  startIcon={renderOptionalIcon(FlagRoundedIcon)}
+                >
+                  Resign
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => navigate("/history")}
+                  startIcon={renderOptionalIcon(HistoryRoundedIcon)}
+                >
+                  History
+                </Button>
+                <Button
+                  size="small"
+                  variant="contained"
+                  onClick={() => navigate("/queue")}
+                  startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
+                >
+                  Play Again
+                </Button>
+              </Stack>
+            </Card>
+
+            <Card sx={{ borderRadius: 1.5, p: 1.2 }}>
+              <Stack spacing={1}>
+                <Typography variant="subtitle2" fontWeight={700}>
+                  Sync
+                </Typography>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => {
+                    void stateQuery.refetch();
+                    void movesQuery.refetch();
+                  }}
+                  startIcon={renderOptionalIcon(SyncRoundedIcon)}
+                >
+                  Refresh State
+                </Button>
+                <Typography variant="caption" color="text.secondary">
+                  Last ply synced: {syncPlyRef.current}
+                </Typography>
+              </Stack>
+            </Card>
+
+            {isGameOver && derivedOutcome ? (
+              <Card sx={{ borderRadius: 1.5, p: 1.2, border: "1px solid", borderColor: "divider" }}>
+                <Stack spacing={1.1}>
+                  <Typography variant="subtitle2" fontWeight={800}>
+                    {derivedOutcome.title}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    {derivedOutcome.subtitle}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    Moves: {totalMoves}
+                  </Typography>
+                  {gameDurationSeconds !== null ? (
+                    <Typography variant="caption" color="text.secondary">
+                      Duration: {Math.floor(gameDurationSeconds / 60)}m {gameDurationSeconds % 60}s
                     </Typography>
-                    <Stack component="form" direction="row" spacing={1} onSubmit={handleManualMove}>
-                      <TextField
-                        size="small"
-                        value={manualMove}
-                        onChange={(event) => setManualMove(event.target.value)}
-                        placeholder="e2e4 or Nf3"
-                        fullWidth
-                      />
-                      <Button
-                        type="submit"
-                        variant="contained"
-                        disabled={!canMove || moveMutation.isPending}
-                        startIcon={<PlayArrowRoundedIcon />}
-                      >
-                        Play
-                      </Button>
-                    </Stack>
+                  ) : null}
+                  <Stack spacing={0.8}>
+                    <Button
+                      size="small"
+                      variant="contained"
+                      onClick={() => rematchMutation.mutate()}
+                      disabled={!opponentId || rematchMutation.isPending}
+                      startIcon={renderOptionalIcon(ReplayRoundedIcon)}
+                    >
+                      Rematch
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      onClick={() => navigate("/queue")}
+                      startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
+                    >
+                      Play Again
+                    </Button>
                   </Stack>
-                </CardContent>
+                </Stack>
               </Card>
+            ) : null}
+          </Stack>
+        </GridLayout>
 
-              <Card>
-                <CardContent>
-                  <Stack spacing={1.5}>
-                    <Typography variant="h6">Move List</Typography>
-                    {moveRows.length === 0 ? (
-                      <Typography color="text.secondary">No moves yet.</Typography>
-                    ) : (
-                      <Box
-                        sx={{
-                          maxHeight: 220,
-                          overflowY: "auto",
-                          border: "1px solid",
-                          borderColor: "divider",
-                          borderRadius: 2,
-                        }}
-                      >
-                        {moveRows.map((row) => (
-                          <Stack
-                            key={row.moveNumber}
-                            direction="row"
-                            spacing={1}
-                            sx={{
-                              px: 1.2,
-                              py: 0.7,
-                              borderBottom: "1px solid",
-                              borderColor: "divider",
-                              "&:last-of-type": { borderBottom: "none" },
-                            }}
-                          >
-                            <Typography width={34} color="text.secondary">
-                              {row.moveNumber}.
-                            </Typography>
-                            <Typography width={60}>{row.white || "-"}</Typography>
-                            <Typography width={60} color="text.secondary">
-                              {row.black || ""}
-                            </Typography>
-                          </Stack>
-                        ))}
-                      </Box>
-                    )}
-                  </Stack>
-                </CardContent>
-              </Card>
+        <GridLayout
+          size={7.8}
+          sx={{
+            minWidth: 0,
+            flex: 1,
+            height: "100%",
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            px: { xs: 0.2, md: 0.6 },
+          }}
+        >
+          <Stack
+            spacing={1}
+            sx={{
+              width: "100%",
+              maxWidth: "min(88vh, calc(100vw - 520px))",
+              minWidth: { xs: 320, md: 560 },
+            }}
+          >
+            <ClockBanner
+              label={topSeat.label}
+              rating={topSeat.rating}
+              avatarUrl={topSeat.avatar}
+              isActive={topSeat.active}
+              isYou={topSeat.isYou}
+              time={topSeat.clock}
+            />
 
-              <Card>
-                <CardContent>
-                  <Stack spacing={1.4}>
-                    <Typography variant="h6">Game Chat</Typography>
-                    <Box
+            <Stack direction="row" justifyContent="space-between" alignItems="center">
+              <Chip
+                size="small"
+                label={
+                  isGameOver
+                    ? derivedOutcome?.title ?? "Game over"
+                    : isMyTurn
+                      ? "Your turn"
+                      : "Opponent turn"
+                }
+                color={isGameOver ? "default" : isMyTurn ? "success" : "warning"}
+              />
+              <Typography variant="caption" color="text.secondary">
+                {timeControlFromGame(game?.timeControl ?? null, game?.incrementMs ?? null)}
+              </Typography>
+            </Stack>
+
+            <Box sx={{ width: "100%", aspectRatio: "1 / 1" }}>
+              <ChessBoard
+                fen={renderedFen}
+                orientation={boardOrientation}
+                selectedSquare={selectedSquare}
+                highlightedSquares={legalTargets}
+                lastMove={lastMove}
+                checkedSquare={checkedSquare}
+                disabled={!canMoveNow || moveMutation.isPending}
+                draggablePieceColor={side === "white" ? "w" : side === "black" ? "b" : null}
+                onSquareClick={handleSquareClick}
+                onPieceDrop={handlePieceDrop}
+              />
+            </Box>
+
+            <ClockBanner
+              label={bottomSeat.label}
+              rating={bottomSeat.rating}
+              avatarUrl={bottomSeat.avatar}
+              isActive={bottomSeat.active}
+              isYou={bottomSeat.isYou}
+              time={bottomSeat.clock}
+            />
+          </Stack>
+        </GridLayout>
+
+        <GridLayout
+          size={2.2}
+          sx={{
+            minWidth: 240,
+            maxWidth: 306,
+            display: { xs: "none", lg: "block" },
+            height: "100%",
+            overflow: "hidden",
+            pl: 0.4,
+          }}
+        >
+          <Stack spacing={1} sx={{ height: "100%" }}>
+            <Card sx={{ borderRadius: 1.5, p: 1.1 }}>
+              <Typography variant="subtitle2" fontWeight={700}>
+                Move List
+              </Typography>
+              <Box
+                sx={{
+                  mt: 1,
+                  maxHeight: "38vh",
+                  overflowY: "auto",
+                  border: "1px solid",
+                  borderColor: "divider",
+                  borderRadius: 1,
+                }}
+              >
+                {moveRows.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary" px={1.2} py={1}>
+                    No moves yet.
+                  </Typography>
+                ) : (
+                  moveRows.map((row, index) => (
+                    <Stack
+                      key={`${row.ply}-${index}`}
+                      direction="row"
+                      spacing={1}
                       sx={{
-                        maxHeight: 180,
-                        overflowY: "auto",
-                        border: "1px solid",
+                        px: 1,
+                        py: 0.6,
+                        borderBottom: "1px solid",
                         borderColor: "divider",
-                        borderRadius: 2,
-                        p: 1,
+                        bgcolor: index === moveRows.length - 1 ? "action.selected" : "transparent",
                       }}
                     >
-                      {chatMessages.length === 0 ? (
-                        <Typography color="text.secondary" variant="body2">
-                          No messages yet.
-                        </Typography>
-                      ) : (
-                        <Stack spacing={0.8}>
-                          {chatMessages.map((message) => (
-                            <Stack key={message.id} alignItems={message.mine ? "flex-end" : "flex-start"}>
-                              <Box
-                                sx={{
-                                  px: 1.2,
-                                  py: 0.8,
-                                  borderRadius: 1.5,
-                                  maxWidth: "95%",
-                                  bgcolor: message.mine ? "primary.main" : "action.hover",
-                                  color: message.mine ? "primary.contrastText" : "text.primary",
-                                }}
-                              >
-                                <Typography variant="caption" sx={{ opacity: 0.8, display: "block" }}>
-                                  {message.senderName}
-                                </Typography>
-                                <Typography variant="body2">{message.message}</Typography>
-                              </Box>
-                            </Stack>
-                          ))}
-                        </Stack>
-                      )}
-                    </Box>
-                    <Stack component="form" direction="row" spacing={1} onSubmit={handleSendChat}>
-                      <TextField
-                        size="small"
-                        value={chatMessage}
-                        onChange={(event) => setChatMessage(event.target.value)}
-                        placeholder="Type a message..."
-                        fullWidth
-                      />
-                      <Button
-                        type="submit"
-                        variant="contained"
-                        disabled={sendChatMutation.isPending || chatMessage.trim().length === 0}
-                        startIcon={<SendRoundedIcon />}
-                      >
-                        Send
-                      </Button>
+                      <Typography width={28} color="text.secondary" variant="body2">
+                        {row.ply}.
+                      </Typography>
+                      <Typography width={64} variant="body2">
+                        {row.white || "-"}
+                      </Typography>
+                      <Typography width={64} color="text.secondary" variant="body2">
+                        {row.black || ""}
+                      </Typography>
                     </Stack>
-                    {sendChatMutation.isError ? (
-                      <Alert severity="error">{getErrorMessage(sendChatMutation.error)}</Alert>
-                    ) : null}
-                  </Stack>
-                </CardContent>
-              </Card>
-            </Stack>
-          </Grid>
-        </Grid>
-      )}
+                  ))
+                )}
+              </Box>
+            </Card>
+
+            <Card sx={{ borderRadius: 1.5, p: 1.1, flex: 1, minHeight: 0 }}>
+              <Stack sx={{ height: "100%" }} spacing={1}>
+                <Typography variant="subtitle2" fontWeight={700}>
+                  Chat
+                </Typography>
+                <Box
+                  sx={{
+                    flex: 1,
+                    minHeight: 0,
+                    overflowY: "auto",
+                    border: "1px solid",
+                    borderColor: "divider",
+                    borderRadius: 1,
+                    p: 0.8,
+                  }}
+                >
+                  {chatMessages.length === 0 ? (
+                    <Typography variant="body2" color="text.secondary">
+                      No messages yet.
+                    </Typography>
+                  ) : (
+                    <Stack spacing={0.7}>
+                      {chatMessages.map((message) => (
+                        <Stack key={message.id} alignItems={message.mine ? "flex-end" : "flex-start"}>
+                          <Box
+                            sx={{
+                              px: 1,
+                              py: 0.7,
+                              borderRadius: 1.2,
+                              maxWidth: "96%",
+                              bgcolor: message.mine ? "primary.main" : "action.hover",
+                              color: message.mine ? "primary.contrastText" : "text.primary",
+                            }}
+                          >
+                            <Typography variant="caption" sx={{ opacity: 0.8, display: "block" }}>
+                              {message.senderName}
+                            </Typography>
+                            <Typography variant="body2">{message.message}</Typography>
+                          </Box>
+                        </Stack>
+                      ))}
+                    </Stack>
+                  )}
+                </Box>
+                <Stack component="form" direction="row" spacing={0.8} onSubmit={handleSendChat}>
+                  <TextField
+                    size="small"
+                    value={chatMessage}
+                    onChange={(event) => setChatMessage(event.target.value)}
+                    placeholder="Message"
+                    fullWidth
+                  />
+                  <Button
+                    type="submit"
+                    variant="contained"
+                    disabled={sendChatMutation.isPending || chatMessage.trim().length === 0}
+                    startIcon={renderOptionalIcon(SendRoundedIcon)}
+                  >
+                    Send
+                  </Button>
+                </Stack>
+              </Stack>
+            </Card>
+          </Stack>
+        </GridLayout>
+      </GridLayout>
+
+      {actionError ? (
+        <Alert severity="error" sx={{ mt: 1 }}>
+          {getActionErrorMessage(actionError)}
+        </Alert>
+      ) : null}
+
+      <Dialog open={gameOverDialogOpen && Boolean(derivedOutcome)} onClose={() => setGameOverDialogOpen(false)}>
+        <DialogTitle>{derivedOutcome?.title ?? "Game Over"}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1}>
+            <Typography color="text.secondary">{derivedOutcome?.subtitle}</Typography>
+            <Typography variant="body2" color="text.secondary">
+              Moves played: {totalMoves}
+            </Typography>
+            {gameDurationSeconds !== null ? (
+              <Typography variant="body2" color="text.secondary">
+                Duration: {Math.floor(gameDurationSeconds / 60)}m {gameDurationSeconds % 60}s
+              </Typography>
+            ) : null}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setGameOverDialogOpen(false)}>Review Board</Button>
+          <Button
+            variant="outlined"
+            onClick={() => navigate("/queue")}
+            startIcon={renderOptionalIcon(SportsEsportsRoundedIcon)}
+          >
+            Play Again
+          </Button>
+          <Button
+            variant="contained"
+            onClick={() => rematchMutation.mutate()}
+            disabled={!opponentId || rematchMutation.isPending}
+            startIcon={renderOptionalIcon(ReplayRoundedIcon)}
+          >
+            Rematch
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={Boolean(pendingPromotion)} onClose={() => setPendingPromotion(null)}>
-        <DialogTitle>Choose Promotion Piece</DialogTitle>
+        <DialogTitle>Choose Promotion</DialogTitle>
         <DialogContent>
-          <Stack direction="row" spacing={1.2} mt={1}>
-            {["q", "r", "b", "n"].map((piece) => (
+          <Stack direction="row" spacing={1}>
+            {(["q", "r", "b", "n"] as const).map((piece) => (
               <Button
                 key={piece}
                 variant="outlined"
                 onClick={() => {
                   if (!pendingPromotion) return;
-                  submitMove(`${pendingPromotion.from}${pendingPromotion.to}${piece}`);
-                  setPendingPromotion(null);
+                  const moved = tryMove(pendingPromotion.from, pendingPromotion.to, piece);
+                  if (moved) {
+                    setPendingPromotion(null);
+                  }
                 }}
               >
                 {piece.toUpperCase()}
@@ -531,6 +1280,6 @@ export function GameDetailPage() {
           <Button onClick={() => setPendingPromotion(null)}>Cancel</Button>
         </DialogActions>
       </Dialog>
-    </AnimatedPage>
+    </Box>
   );
 }

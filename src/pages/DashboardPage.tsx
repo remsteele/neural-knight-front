@@ -49,9 +49,9 @@ export function DashboardPage() {
     refetchInterval: 6000,
   });
 
-  const activeGamesQuery = useQuery({
-    queryKey: ["home", "games", "active"],
-    queryFn: () => apiClient.listGames({ status: "active", limit: 10, offset: 0 }),
+  const currentGameQuery = useQuery({
+    queryKey: ["home", "games", "current"],
+    queryFn: () => apiClient.listGames({ status: "active", limit: 1, offset: 0 }),
     refetchInterval: 5000,
   });
 
@@ -64,9 +64,10 @@ export function DashboardPage() {
   const myId = profile.id;
 
   const queueState = useMemo(() => extractQueueSnapshot(queueQuery.data), [queueQuery.data]);
-  const activeGames = useMemo(() => extractGames(activeGamesQuery.data), [activeGamesQuery.data]);
+  const currentGames = useMemo(() => extractGames(currentGameQuery.data), [currentGameQuery.data]);
   const recentGames = useMemo(() => extractGames(recentGamesQuery.data), [recentGamesQuery.data]);
-  const activeGame = activeGames[0] ?? null;
+  const currentGame = currentGames[0] ?? null;
+  const isCurrentGameActive = currentGame?.status === "active";
 
   return (
     <AnimatedPage>
@@ -123,11 +124,21 @@ export function DashboardPage() {
             <CardContent>
               <Stack spacing={1}>
                 <Typography variant="subtitle2" color="text.secondary">
-                  Active Games
+                  Current Game
                 </Typography>
-                <Typography variant="h4">{activeGames.length}</Typography>
+                <Typography variant="h4">
+                  {currentGame
+                    ? isCurrentGameActive
+                      ? "Live"
+                      : "Done"
+                    : "--"}
+                </Typography>
                 <Typography color="text.secondary">
-                  {activeGames.length > 0 ? "Jump back in now" : "No active boards"}
+                  {currentGame
+                    ? isCurrentGameActive
+                      ? "Game in progress"
+                      : "No active game"
+                    : "No active game"}
                 </Typography>
               </Stack>
             </CardContent>
@@ -159,37 +170,39 @@ export function DashboardPage() {
             <CardContent>
               <Stack spacing={2}>
                 <Stack direction="row" justifyContent="space-between" alignItems="center">
-                  <Typography variant="h6">Current Match</Typography>
-                  {activeGame ? (
+                  <Typography variant="h6">Current Game</Typography>
+                  {currentGame ? (
                     <Button
                       component={RouterLink}
-                      to={`/play/${encodeURIComponent(activeGame.id)}`}
+                      to={`/play/${encodeURIComponent(currentGame.id)}`}
                       size="small"
-                      variant="contained"
+                      variant={isCurrentGameActive ? "contained" : "outlined"}
                       startIcon={<PlayArrowRoundedIcon />}
                     >
-                      Continue
+                      {isCurrentGameActive ? "Continue" : "Review"}
                     </Button>
                   ) : null}
                 </Stack>
-                {activeGame ? (
+                {currentGame ? (
                   <Stack spacing={1}>
                     <Typography>
-                      vs {getUserLabel(getOpponent(activeGame, myId))}
+                      vs {getUserLabel(getOpponent(currentGame, myId))}
                     </Typography>
                     <Typography color="text.secondary">
-                      {formatTimeControl(activeGame.timeControl)}
+                      {formatTimeControl(currentGame.timeControl)}
                     </Typography>
-                    <Chip
-                      label={activeGame.isRated ? "Rated" : "Casual"}
-                      size="small"
-                      color={activeGame.isRated ? "primary" : "default"}
-                      sx={{ alignSelf: "flex-start" }}
-                    />
+                    <Stack direction="row" spacing={1}>
+                      <Chip
+                        label={currentGame.isRated ? "Rated" : "Casual"}
+                        size="small"
+                        color={currentGame.isRated ? "primary" : "default"}
+                      />
+                      <Chip label={currentGame.status} size="small" />
+                    </Stack>
                   </Stack>
                 ) : (
                   <Typography color="text.secondary">
-                    You do not have an active game. Join queue to start one.
+                    You have not played a game yet. Join queue to start one.
                   </Typography>
                 )}
               </Stack>

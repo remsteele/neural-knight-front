@@ -23,6 +23,7 @@ export interface GameSnapshot {
   status: string;
   result: string | null;
   timeControl: string | null;
+  incrementMs: number | null;
   openingName: string | null;
   isRated: boolean;
   createdAt: string | null;
@@ -30,6 +31,8 @@ export interface GameSnapshot {
   fen: string;
   pgn: string | null;
   turn: PieceColor;
+  whiteTimeLeftMs: number | null;
+  blackTimeLeftMs: number | null;
   white: GamePlayerSnapshot;
   black: GamePlayerSnapshot;
 }
@@ -259,13 +262,26 @@ function normalizeGamePlayer(game: unknown, side: SideColor): GamePlayerSnapshot
 
   const fallbackId = asString(
     deepFind(game, [
+      `${side}_user_id`,
+      `${side}UserId`,
       `${side}_player_id`,
       `${side}PlayerId`,
       `${side}_id`,
       `${side}Id`,
     ]),
   );
-  const fallbackRating = asNumber(deepFind(game, [`${side}_rating`, `${side}Rating`]));
+  const fallbackRating = asNumber(
+    deepFind(game, [
+      `${side}_rating`,
+      `${side}Rating`,
+      `${side}_elo_before`,
+      `${side}EloBefore`,
+      `${side}_elo_after`,
+      `${side}EloAfter`,
+      `${side}_elo`,
+      `${side}Elo`,
+    ]),
+  );
 
   return {
     ...baseUser,
@@ -329,6 +345,7 @@ export function normalizeGame(source: unknown): GameSnapshot | null {
     status: normalizeStatus(deepFind(source, ["status", "state"])),
     result: normalizeResult(deepFind(source, ["result", "outcome"])),
     timeControl: asString(deepFind(source, ["time_control", "timeControl", "clock"])),
+    incrementMs: asNumber(deepFind(source, ["increment_ms", "incrementMs"])),
     openingName: asString(deepFind(source, ["opening_name", "opening", "eco_name"])),
     isRated: asBoolean(deepFind(source, ["is_rated", "rated"])) ?? true,
     createdAt: asString(deepFind(source, ["created_at", "createdAt", "started_at", "start_time"])),
@@ -336,6 +353,8 @@ export function normalizeGame(source: unknown): GameSnapshot | null {
     fen,
     pgn: asString(deepFind(source, ["pgn"])),
     turn,
+    whiteTimeLeftMs: asNumber(deepFind(source, ["white_time_left_ms", "whiteTimeLeftMs"])),
+    blackTimeLeftMs: asNumber(deepFind(source, ["black_time_left_ms", "blackTimeLeftMs"])),
     white: normalizeGamePlayer(source, "white"),
     black: normalizeGamePlayer(source, "black"),
   };
@@ -393,7 +412,16 @@ export function normalizeMove(source: unknown, index: number): MoveSnapshot {
     to,
     promotion: asString(deepFind(source, ["promotion"])) ?? parsed?.promotion ?? null,
     fen: asString(deepFind(source, ["fen", "board_fen", "after_fen", "current_fen"])),
-    playerId: asString(deepFind(source, ["player_id", "playerId", "user_id", "userId"])),
+    playerId: asString(
+      deepFind(source, [
+        "player_id",
+        "playerId",
+        "player_user_id",
+        "playerUserId",
+        "user_id",
+        "userId",
+      ]),
+    ),
     color: parseSide(deepFind(source, ["color", "side", "player_color"])),
     createdAt: asString(deepFind(source, ["created_at", "createdAt", "timestamp"])),
   };
@@ -525,13 +553,51 @@ export function getPlayerSide(game: GameSnapshot, myId: string | null): SideColo
 }
 
 export function formatTimeControl(timeControl: string | null) {
-  if (!timeControl) return "Unknown";
-  const readable = timeControl.replace("|", "+").replace("-", " ");
+  const normalized = normalizeTimeControlForRequest(timeControl);
+  if (!normalized) return "Unknown";
+
+  const canonicalMatch = normalized.match(/^([a-z]+)_(\d{1,3})_(\d{1,3})$/);
+  if (canonicalMatch) {
+    const [, variant, base, increment] = canonicalMatch;
+    const variantLabel = variant.slice(0, 1).toUpperCase() + variant.slice(1);
+    return `${variantLabel} ${base}+${increment}`;
+  }
+
+  const plusMatch = normalized.match(/^(\d{1,3})\+(\d{1,3})$/);
+  if (plusMatch) {
+    const [, base, increment] = plusMatch;
+    return `${base}+${increment}`;
+  }
+
+  const readable = normalized.replace("|", "+").replace(/[-_]/g, " ");
   return readable
     .replace("rapid", "Rapid")
     .replace("blitz", "Blitz")
     .replace("bullet", "Bullet")
     .replace("classical", "Classical");
+}
+
+export function normalizeTimeControlForRequest(timeControl: string | null) {
+  if (!timeControl) return null;
+  const trimmed = timeControl.trim().toLowerCase();
+  if (!trimmed) return null;
+
+  const canonicalMatch = trimmed.match(/^([a-z]+)_(\d{1,3})_(\d{1,3})$/);
+  if (canonicalMatch) {
+    return `${canonicalMatch[1]}_${canonicalMatch[2]}_${canonicalMatch[3]}`;
+  }
+
+  const legacyMatch = trimmed.match(/^([a-z]+)-(\d{1,3})\|(\d{1,3})$/);
+  if (legacyMatch) {
+    return `${legacyMatch[1]}_${legacyMatch[2]}_${legacyMatch[3]}`;
+  }
+
+  const plusMatch = trimmed.match(/^(\d{1,3})\+(\d{1,3})$/);
+  if (plusMatch) {
+    return `${plusMatch[1]}+${plusMatch[2]}`;
+  }
+
+  return trimmed;
 }
 
 export function formatGameResultForViewer(game: GameSnapshot, myId: string | null) {

@@ -1,10 +1,29 @@
 services:
   neural-knight-front:
+    profiles: ["prod"]
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        VITE_API_BASE_URL: http://localhost:8080
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080}
     ports:
-      - "5173:80"
+      - "4173:80"
     restart: unless-stopped
+
+  neural-knight-front-dev:
+    profiles: ["dev-full-errors"]
+    image: node:20-alpine
+    working_dir: /app
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080}
+      CHOKIDAR_USEPOLLING: "true"
+    volumes:
+      - .:/app
+      - neural_knight_front_node_modules:/app/node_modules
+    command: sh -c "npm ci && npm run dev:full-errors"
+    ports:
+      - "5173:5173"
+    restart: unless-stopped
+
+volumes:
+  neural_knight_front_node_modules:

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AppBar,
   Avatar,
@@ -19,14 +19,16 @@ import HomeRoundedIcon from "@mui/icons-material/HomeRounded";
 import FlagRoundedIcon from "@mui/icons-material/FlagRounded";
 import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
 import PersonRoundedIcon from "@mui/icons-material/PersonRounded";
-import SportsEsportsRoundedIcon from "@mui/icons-material/SportsEsportsRounded";
 import DarkModeRoundedIcon from "@mui/icons-material/DarkModeRounded";
 import LightModeRoundedIcon from "@mui/icons-material/LightModeRounded";
 import MenuRoundedIcon from "@mui/icons-material/MenuRounded";
 import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
 import { Link as RouterLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
+import { useQuery } from "@tanstack/react-query";
+import { apiClient } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
+import { extractGames } from "../chess/normalize";
 import { useThemeMode } from "../theme";
 
 const drawerWidth = 280;
@@ -64,12 +66,24 @@ function getHeaderTitle(pathname: string) {
   return navItems.find((item) => isSelected(pathname, item.to))?.label ?? "Neural Knight";
 }
 
+function safeDecodePathSegment(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const { mode, toggleMode } = useThemeMode();
-  const { user, logout } = useAuth();
+  const { user, logout, isAuthenticated } = useAuth();
+  const isLiveGameRoute = location.pathname.startsWith("/play/");
+  const [autoRedirectPaused, setAutoRedirectPaused] = useState(() => {
+    return sessionStorage.getItem("neural_knight_pause_active_redirect") === "1";
+  });
 
   const displayName = useMemo(() => getDisplayName(user), [user]);
 
@@ -77,6 +91,85 @@ export function AppLayout() {
     await logout();
     navigate("/login", { replace: true });
   };
+
+  const activeGameQuery = useQuery({
+    queryKey: ["layout", "active-game-redirect"],
+    queryFn: () => apiClient.listGames({ status: "active", limit: 1, offset: 0 }),
+    enabled: isAuthenticated,
+    refetchInterval: 20000,
+    staleTime: 8000,
+  });
+
+  const activeGame = useMemo(() => {
+    const games = extractGames(activeGameQuery.data);
+    return games.find((game) => game.status === "active") ?? null;
+  }, [activeGameQuery.data]);
+
+  useEffect(() => {
+    if (!location.search.includes("pause_active_redirect=1")) return;
+    sessionStorage.setItem("neural_knight_pause_active_redirect", "1");
+    setAutoRedirectPaused(true);
+    navigate(location.pathname, { replace: true });
+  }, [location.pathname, location.search, navigate]);
+
+  useEffect(() => {
+    const activeId = activeGame?.id;
+    if (!activeId) return;
+    if (autoRedirectPaused) return;
+    if (location.pathname.startsWith("/play/")) {
+      const current = safeDecodePathSegment(location.pathname.split("/")[2] ?? "");
+      if (current === activeId) return;
+    }
+    navigate(`/play/${encodeURIComponent(activeId)}`, { replace: true });
+  }, [activeGame?.id, autoRedirectPaused, location.pathname, navigate]);
+
+  const leaveGameView = () => {
+    sessionStorage.setItem("neural_knight_pause_active_redirect", "1");
+    setAutoRedirectPaused(true);
+    navigate("/home", { replace: true });
+  };
+
+  if (isLiveGameRoute) {
+    return (
+      <Box
+        sx={{
+          width: "100%",
+          height: "100vh",
+          overflow: "hidden",
+          backgroundColor: "background.default",
+          backgroundImage:
+            mode === "dark"
+              ? "radial-gradient(circle at 15% 20%, rgba(126,91,206,0.2), transparent 38%), radial-gradient(circle at 85% 15%, rgba(83,58,148,0.24), transparent 42%)"
+              : "radial-gradient(circle at 15% 20%, rgba(161,132,230,0.26), transparent 36%), radial-gradient(circle at 85% 15%, rgba(126,95,205,0.2), transparent 42%)",
+        }}
+      >
+        <Box
+          sx={{
+            position: "fixed",
+            top: 12,
+            left: 12,
+            zIndex: 1200,
+            display: "flex",
+            gap: 1,
+          }}
+        >
+          <Button size="small" variant="contained" onClick={leaveGameView}>
+            Home
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={() => navigate("/history?pause_active_redirect=1", { replace: true })}
+          >
+            History
+          </Button>
+        </Box>
+        <Box component="main" sx={{ width: "100%", height: "100%" }}>
+          <Outlet />
+        </Box>
+      </Box>
+    );
+  }
 
   const drawerContent = (
     <Box sx={{ p: 2, height: "100%" }}>
@@ -136,19 +229,6 @@ export function AppLayout() {
           );
         })}
       </List>
-
-      {location.pathname.startsWith("/play/") ? (
-        <Button
-          component={RouterLink}
-          to={location.pathname}
-          fullWidth
-          sx={{ mt: 2 }}
-          variant="contained"
-          startIcon={<SportsEsportsRoundedIcon />}
-        >
-          Return to Live Game
-        </Button>
-      ) : null}
     </Box>
   );
 
@@ -250,6 +330,20 @@ export function AppLayout() {
           mt: 8,
         }}
       >
+        {autoRedirectPaused && activeGame ? (
+          <Box sx={{ mb: 1.5 }}>
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={() => {
+                sessionStorage.removeItem("neural_knight_pause_active_redirect");
+                setAutoRedirectPaused(false);
+              }}
+            >
+              Resume Auto-Return To Live Game
+            </Button>
+          </Box>
+        ) : null}
         <Outlet />
       </Box>
     </Box>

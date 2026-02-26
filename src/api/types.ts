@@ -42,6 +42,11 @@ export interface MakeMoveRequest {
   move: string;
 }
 
+export interface SyncGameParams {
+  since_ply?: number;
+  wait_ms?: number;
+}
+
 export interface FinishGameRequest {
   result: string;
   final_fen?: string;
